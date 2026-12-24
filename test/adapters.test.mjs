@@ -3,25 +3,46 @@ import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { context, trace, ROOT_CONTEXT, SpanKind, SpanStatusCode } from "@opentelemetry/api";
+import {
+  context,
+  trace,
+  createTraceState,
+  ROOT_CONTEXT,
+  SpanKind,
+  SpanStatusCode,
+} from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import { resourceFromAttributes } from "@opentelemetry/resources";
 import { TracerProvider } from "@opentelemetry/sdk-trace";
 import pino from "pino";
 import winston from "winston";
 import * as mtel from "monotelemetry";
 
-test("Pino, Winston and recorded span events share the OTLP exporter without feeding back into it", async (t) => {
+async function collector(t) {
+  const groups = [];
   const logs = [];
   const receiver = createServer(async (req, res) => {
     let data = "";
     for await (const chunk of req) data += chunk;
-    logs.push(...JSON.parse(data).resourceLogs[0].scopeLogs[0].logRecords);
+    for (const group of JSON.parse(data).resourceLogs) {
+      groups.push(group);
+      for (const scope of group.scopeLogs) logs.push(...scope.logRecords);
+    }
     res.end("{}");
   });
   receiver.listen(0, "127.0.0.1");
+  t.after(() => receiver.close());
   await once(receiver, "listening");
+  return { logs, groups, endpoint: "http://127.0.0.1:" + receiver.address().port };
+}
+
+function attributes(record) {
+  return Object.fromEntries(record.attributes.map(({ key, value }) => [key, value]));
+}
+
+test("Pino, Winston and recorded span events share the OTLP exporter without feeding back into it", async (t) => {
+  const { logs, endpoint } = await collector(t);
   const records = [];
-  const endpoint = "http://127.0.0.1:" + receiver.address().port;
   mtel.init({
     source: { service: "comments" },
     otlp: { endpoint },
@@ -63,7 +84,6 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
     await provider.shutdown();
     context.disable();
     win.close();
-    receiver.close();
   });
 
   const span = mtel.scope({ comment_id: "C9" }).run(() =>
@@ -123,8 +143,8 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
     assert.equal(events[name].flags, traceFlags);
     assert.deepEqual(fields(name, "context"), {
       comment_id: "C9",
-      trace_id: traceId,
-      span_id: spanId,
+      traceId,
+      spanId,
     });
   }
   const boundaries = logs.filter((log) => log.eventName.startsWith("span."));
@@ -143,25 +163,27 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
   );
   assert.deepEqual(fields("span.ended", "context"), {
     comment_id: "C10",
-    trace_id: traceId,
-    span_id: id,
+    traceId,
+    spanId: id,
   });
-  assert.deepEqual(records[0].body, { span_name: "post", kind: "internal" });
+  assert.deepEqual(records[0].body, { spanName: "post", kind: "internal", traceFlags });
   assert.deepEqual(records[4].body, {
-    span_name: "post",
+    spanName: "post",
     kind: "internal",
+    traceFlags,
     status: "unset",
     attributes: {},
     links: [],
   });
   assert.deepEqual(records[5].body, {
-    span_name: "other",
+    spanName: "other",
     kind: "client",
-    parent_span_id: spanId,
+    traceFlags,
+    parentSpanId: spanId,
     status: "error",
-    status_message: "timeout",
+    statusMessage: "timeout",
     attributes: { method: "submit" },
-    links: [{ trace_id: traceId, span_id: spanId, attributes: { reason: "followup" } }],
+    links: [{ traceId, spanId, traceFlags, attributes: { reason: "followup" } }],
   });
   assert.deepEqual(fields("comment.posted", "source"), { service: "comments", component: "pino" });
   assert.deepEqual(fields("comment.posted", "body"), {
@@ -196,20 +218,12 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
 });
 
 test("only native logs promote their message and level, even with matching names and components", async (t) => {
-  const logs = [];
-  const receiver = createServer(async (req, res) => {
-    let data = "";
-    for await (const chunk of req) data += chunk;
-    logs.push(...JSON.parse(data).resourceLogs[0].scopeLogs[0].logRecords);
-    res.end("{}");
-  });
-  receiver.listen(0, "127.0.0.1");
-  await once(receiver, "listening");
+  const { logs, endpoint } = await collector(t);
   const records = [];
   const sdk = mtel.createEmitter({
     source: { service: "comments", component: "pino" },
     sink: (event) => records.push(event),
-    otlp: { endpoint: "http://127.0.0.1:" + receiver.address().port },
+    otlp: { endpoint },
   });
   const logger = pino({ level: "trace", base: null, customLevels: { audit: 55 } }, sdk.logStream());
   const win = winston.createLogger({
@@ -235,7 +249,6 @@ test("only native logs promote their message and level, even with matching names
     win.close();
     syslog.close();
     cli.close();
-    receiver.close();
   });
   const pinoLevels = [
     ["trace", 10, 1],
@@ -265,7 +278,7 @@ test("only native logs promote their message and level, even with matching names
     ["prompt", 4, cli],
     ["input", 2, cli],
   ];
-  const ids = { trace_id: "domain", span_id: "custom" };
+  const ids = { traceId: "domain", spanId: "custom", trace_id: "tenant", span_id: "order" };
   const fields = { level: "error", msg: "pino field", message: "winston field" };
   const span = mtel.scope(ids).run(() =>
     provider.getTracer("pino").startActiveSpan("log.record", { attributes: fields }, (active) => {
@@ -318,4 +331,196 @@ test("only native logs promote their message and level, even with matching names
     assert.equal(log.severityText, undefined);
     assert.equal(log.body, undefined);
   }
+});
+
+test("Pino and Winston keep exception details without inferring failures from log severity", async (t) => {
+  const { logs, groups, endpoint } = await collector(t);
+  const records = [];
+  const sdk = mtel.createEmitter({
+    source: { service: "posts" },
+    otlp: { endpoint },
+    sink: (event) => records.push(event),
+  });
+  const logger = pino({ name: "api", base: {} }, sdk.logStream());
+  const win = winston.createLogger({
+    format: winston.format.combine(winston.format.label({ label: "audit" }), winston.format.json()),
+    transports: [new winston.transports.Stream({ stream: sdk.logStream() })],
+  });
+  t.after(() => win.close());
+  const failures = [new TypeError("input"), new RangeError("price"), new SyntaxError("json")];
+  logger.warn({ err: failures[0], other: 7 }, "retry");
+  win.error(failures[1]);
+  win.warn("caught", { error: failures[2], "error.type": "invalid_json" });
+  win.error("failure without details");
+  logger.error("no exception");
+  const custom = {
+    level: "error",
+    "error.type": "custom",
+    "exception.type": "custom",
+    traceId: "a".repeat(32),
+    spanId: "b".repeat(16),
+    trace_id: "c".repeat(32),
+    span_id: "d".repeat(16),
+  };
+  sdk.event("exception", custom);
+  await sdk.flush();
+  assert.equal(logs.length, 6);
+  assert.deepEqual(
+    groups[0].scopeLogs.map((s) => s.scope.name),
+    ["api", "audit", "api", "monotelemetry"],
+  );
+  for (const [i, failure] of failures.entries()) {
+    const attrs = attributes(logs[i]);
+    assert.equal(attrs["exception.type"].stringValue, failure.name);
+    assert.equal(attrs["exception.message"].stringValue, failure.message);
+    assert.equal(attrs["exception.stacktrace"].stringValue, failure.stack);
+    assert.equal(attrs["error.type"], undefined);
+    assert.equal(attrs.other, undefined);
+  }
+  assert.equal(records[0].body.err.type, "TypeError");
+  assert.equal(records[1].body.message, "price");
+  assert.equal(records[1].body.stack, failures[1].stack);
+  assert.equal(records[2].body.error.name, "SyntaxError");
+  assert.equal(records[2].body["error.type"], "invalid_json");
+  assert.equal(logs[1].body.stringValue, "price");
+  for (const log of logs.slice(3)) {
+    const attrs = attributes(log);
+    assert.equal(attrs["error.type"], undefined);
+    assert.equal(attrs["exception.type"], undefined);
+    assert.equal(log.traceId, undefined);
+    assert.equal(log.spanId, undefined);
+  }
+  assert.deepEqual(records.at(-1).body, custom);
+  assert.equal(logs.at(-1).body, undefined);
+  assert.equal(logs.at(-1).severityNumber, undefined);
+});
+
+test("recorded spans preserve OTLP resource, scope, links, original attributes and dropped counts", async (t) => {
+  const { logs, groups, endpoint } = await collector(t);
+  const records = [];
+  const sdk = mtel.createEmitter({
+    source: {
+      service: "orders",
+      "service.name": "configured",
+      "process.pid": "42",
+      host: "fallback",
+    },
+    otlp: { endpoint },
+    sink: (e) => records.push(e),
+  });
+  context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  const resource = resourceFromAttributes(
+    { "service.name": "detected", "process.pid": 51, "host.name": "db" },
+    { schemaUrl: "https://example.org/resource" },
+  );
+  const provider = new TracerProvider({
+    resource,
+    spanProcessors: [sdk.spanProcessor()],
+    spanLimits: {
+      attributeCountLimit: 6,
+      eventCountLimit: 2,
+      attributePerEventCountLimit: 4,
+      linkCountLimit: 1,
+      attributePerLinkCountLimit: 1,
+    },
+  });
+  t.after(async () => {
+    await provider.shutdown();
+    context.disable();
+  });
+  const tracer = provider.getTracer("store", "1.2.3", { schemaUrl: "https://example.org/scope" });
+  const parent = {
+    traceId: "a".repeat(32),
+    spanId: "b".repeat(16),
+    traceFlags: 1,
+    traceState: createTraceState("tenant=red"),
+    isRemote: true,
+  };
+  const error = new TypeError("invalid");
+  const span = await mtel.scope({ traceId: "domain", span_id: "custom" }).run(() =>
+    tracer.startActiveSpan(
+      "select",
+      {
+        attributes: {
+          "db.operation.name": "SELECT",
+          "code.file.path": "C:\\src\\db.ts",
+          "code.line.number": 12,
+          "error.type": "denied",
+          "mtel.source": "inside",
+          success: false,
+          discarded: 1,
+        },
+        links: [{ context: parent }, { context: parent, attributes: { role: "origin", extra: 2 } }],
+      },
+      trace.setSpanContext(ROOT_CONTEXT, parent),
+      async (current) => {
+        await new Promise((resolve) => setImmediate(resolve));
+        current.addEvent("discarded");
+        current.recordException(error);
+        current.addEvent("response", {
+          "http.response.status_code": 403,
+          "error.type": "unauthorized",
+          "mtel.body": "inside",
+          ids: [1, 2],
+          extra: 3,
+        });
+        current.setStatus({ code: SpanStatusCode.ERROR, message: "failed" });
+        current.end();
+        return current.spanContext();
+      },
+    ),
+  );
+  await provider.forceFlush();
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].schemaUrl, "https://example.org/resource");
+  assert.deepEqual(attributes(groups[0].resource), {
+    "service.name": { stringValue: "detected" },
+    "host.name": { stringValue: "db" },
+    "process.pid": { intValue: "51" },
+  });
+  const scope = groups[0].scopeLogs[0];
+  assert.equal(scope.schemaUrl, "https://example.org/scope");
+  assert.deepEqual(scope.scope, { name: "store", version: "1.2.3" });
+  assert.deepEqual(
+    logs.map((x) => x.eventName),
+    ["span.started", "exception", "response", "span.ended"],
+  );
+  for (const [i, log] of logs.entries()) {
+    assert.equal(log.traceId, span.traceId);
+    assert.equal(log.spanId, span.spanId);
+    assert.equal(log.flags, span.traceFlags);
+    assert.match(log.observedTimeUnixNano, /^\d{19}$/);
+    assert.deepEqual(records[i].context, {
+      traceId: "domain",
+      spanId: span.spanId,
+      span_id: "custom",
+    });
+  }
+  const ex = attributes(logs[1]);
+  assert.equal(ex["exception.type"].stringValue, error.name);
+  assert.equal(ex["exception.stacktrace"].stringValue, error.stack);
+  assert.equal(ex["error.type"], undefined);
+  const event = attributes(logs[2]);
+  assert.equal(event["http.response.status_code"].intValue, "403");
+  assert.equal(event["error.type"].stringValue, "unauthorized");
+  assert.deepEqual(event.ids.arrayValue.values, [{ intValue: "1" }, { intValue: "2" }]);
+  assert(event["mtel.body"].kvlistValue);
+  assert.equal(records[2].body["mtel.body"], "inside");
+  assert.equal(logs[2].droppedAttributesCount, 1);
+  const last = attributes(logs[3]);
+  assert.equal(last["db.operation.name"].stringValue, "SELECT");
+  assert.equal(last["error.type"].stringValue, "denied");
+  assert.equal(last["code.line.number"].intValue, "12");
+  assert.equal(last.success.boolValue, false);
+  assert(last["mtel.source"].kvlistValue);
+  assert.equal(records[3].source.location, "C:\\src\\db.ts:12");
+  const body = records[3].body;
+  assert.equal(body.attributes["mtel.source"], "inside");
+  assert.equal(body.traceState, "tenant=red");
+  assert.equal(body.parentSpanId, parent.spanId);
+  assert.equal(body.links[0].traceFlags, 1);
+  assert.equal(body.links[0].traceState, "tenant=red");
+  assert.equal(body.links[0].droppedAttributesCount, 1);
+  for (const key of ["droppedAttributesCount", "droppedEventsCount", "droppedLinksCount"])
+    assert.equal(body[key], 1);
 });

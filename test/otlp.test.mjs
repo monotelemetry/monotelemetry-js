@@ -53,12 +53,12 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
   assert.deepEqual(first.resource.attributes, [
     { key: "service.name", value: { stringValue: "comments" } },
     { key: "service.version", value: { stringValue: "1.0" } },
-    { key: "region", value: { stringValue: "west" } },
     { key: "cloud.region", value: { stringValue: "east" } },
   ]);
   const log = first.scopeLogs[0].logRecords[0];
   assert.equal(log.eventName, "comment.posted");
   assert.match(log.timeUnixNano, /^\d{19}$/);
+  assert.match(log.observedTimeUnixNano, /^\d{19}$/);
   const attrs = fields(log.attributes);
   const body = fields(attrs["mtel.body"].kvlistValue.values);
   const origin = fields(attrs["mtel.source"].kvlistValue.values);
@@ -82,6 +82,81 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
   assert.deepEqual(body.body.kvlistValue.values, [{ key: "complete", value: { boolValue: true } }]);
   assert.equal(attrs["code.file.path"].stringValue, "otlp.test.mjs");
   assert.ok(Number(attrs["code.line.number"].intValue) > 0);
+  const local = {
+    service: "app",
+    instance_id: "A",
+    env: "prod",
+    zone: "zone-1",
+    host: "worker",
+    process_id: "531",
+    "process.pid": "0",
+    cluster: "cluster-a",
+    namespace: "test",
+    pod: "pod-1",
+    container: "app-node",
+    "service.namespace": "business",
+    location: "C:\\src\\app.ts:42",
+    "error.type": "domain",
+  };
+  mtel.init({ source: local, otlp: { endpoint: base } });
+  mtel.event("request.done");
+  await mtel.flush();
+  const scoped = requests.at(-1);
+  const attrs2 = fields(scoped.scopeLogs[0].logRecords[0].attributes);
+  assert.deepEqual(fields(scoped.resource.attributes), {
+    "service.name": { stringValue: "app" },
+    "service.instance.id": { stringValue: "A" },
+    "deployment.environment.name": { stringValue: "production" },
+    "cloud.availability_zone": { stringValue: "zone-1" },
+    "host.name": { stringValue: "worker" },
+    "process.pid": { intValue: "531" },
+    "k8s.cluster.name": { stringValue: "cluster-a" },
+    "k8s.namespace.name": { stringValue: "test" },
+    "k8s.pod.name": { stringValue: "pod-1" },
+    "k8s.container.name": { stringValue: "app-node" },
+    "service.namespace": { stringValue: "business" },
+  });
+  const localFields = fields(attrs2["mtel.source"].kvlistValue.values);
+  assert.equal(localFields.env.stringValue, "prod");
+  assert.equal(localFields.process_id.stringValue, "531");
+  assert.equal(localFields["error.type"].stringValue, "domain");
+  assert.equal(attrs2["error.type"], undefined);
+  assert.equal(attrs2["code.file.path"].stringValue, "C:\\src\\app.ts");
+  assert.equal(attrs2["code.line.number"].intValue, "42");
+  mtel.init({
+    source: {
+      service: "alias",
+      "service.name": "configured",
+      env: "prod",
+      "deployment.environment.name": "prod",
+      process_id: "0",
+    },
+    otlp: { endpoint: base },
+  });
+  mtel.event("request.done");
+  await mtel.flush();
+  assert.deepEqual(fields(requests.at(-1).resource.attributes), {
+    "service.name": { stringValue: "configured" },
+    "deployment.environment.name": { stringValue: "prod" },
+  });
+  for (const location of [
+    "app.ts",
+    "app.ts:0",
+    "app.ts:4:5",
+    ":12",
+    "app.ts:-1",
+    "app.ts:9007199254740992",
+  ]) {
+    mtel.init({ source: { location, process_id: "bad" }, otlp: { endpoint: base } });
+    mtel.event("request.done");
+    await mtel.flush();
+    const item = requests.at(-1);
+    const invalid = fields(item.scopeLogs[0].logRecords[0].attributes);
+    assert.equal(invalid["code.file.path"], undefined);
+    assert.equal(invalid["code.line.number"], undefined);
+    assert.equal(fields(invalid["mtel.source"].kvlistValue.values).location.stringValue, location);
+    assert.equal(fields(item.resource.attributes)["process.pid"], undefined);
+  }
   mtel.init({ source: {}, captureLocation: false, otlp: { endpoint: base } });
   mtel.event("service.started");
   await mtel.flush();

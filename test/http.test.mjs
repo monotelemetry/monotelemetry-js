@@ -50,11 +50,14 @@ test("Express and fetch carry only selected context across concurrent requests",
 test("an HTTP relay accepts selected baggage, keeps local fields and passes on a narrower set", async (t) => {
   const events = [];
   mtel.init({ source: { service: "comments" }, sink: (event) => events.push(event) });
-  const accept = mtel.propagation(["user_id", "post_id", "note", "trace_id", "comment_id"]);
-  const forward = mtel.propagation(["comment_id", "post_id", "user_id", "note"]);
+  const reserved = ["traceId", "spanId", "traceFlags", "trace_id", "span_id", "trace_flags"];
+  const accept = mtel.propagation(["user_id", "post_id", "note", "comment_id", ...reserved]);
+  const forward = mtel.propagation(["comment_id", "post_id", "user_id", "note", ...reserved]);
   const request = forward.fetch();
   const app = express();
-  app.get("/inbox", accept.middleware, (_req, res) => {
+  const baggage = [];
+  app.get("/inbox", accept.middleware, (req, res) => {
+    baggage.push(req.get("baggage"));
     mtel.event("inbox.opened");
     res.json(mtel.context());
   });
@@ -65,7 +68,11 @@ test("an HTTP relay accepts selected baggage, keeps local fields and passes on a
     async (req, res) => {
       mtel.event("comment.accepted");
       const downstream = await mtel
-        .scope({ comment_id: "C9", note: "x\ud800" })
+        .scope({
+          comment_id: "C9",
+          note: "x\ud800",
+          ...Object.fromEntries(reserved.map((key) => [key, "local"])),
+        })
         .run(() => request(origin + "/inbox", { headers: { baggage: "post_id=explicit" } }));
       mtel.event("comment.posted");
       res.json(await downstream.json());
@@ -76,8 +83,15 @@ test("an HTTP relay accepts selected baggage, keeps local fields and passes on a
   await once(server, "listening");
   const origin = "http://127.0.0.1:" + server.address().port;
   const response = await fetch(origin + "/publish", {
-    headers: { baggage: "user_id=external,private=x,post_id=P42;flag,note=%XX,trace_id=ignored" },
+    headers: {
+      baggage: [
+        "user_id=external,private=x,post_id=P42;flag,note=%XX",
+        ...reserved.map((key) => key + "=ignored"),
+      ].join(","),
+    },
   });
+  assert.match(baggage[0], /user_id=local/);
+  for (const key of reserved) assert(!baggage[0].includes(key + "="));
   assert.deepEqual(await response.json(), {
     comment_id: "C9",
     user_id: "local",

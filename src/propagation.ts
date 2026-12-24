@@ -5,7 +5,7 @@ import { context, scope, type Fields } from "./context.js";
 type Carrier = Headers | IncomingHttpHeaders;
 type Initial = ConstructorParameters<typeof Headers>[0];
 const token = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-const reserved = new Set(["trace_id", "span_id", "trace_flags"]);
+const reserved = new Set(["traceId", "spanId", "traceFlags", "trace_id", "span_id", "trace_flags"]);
 
 export function propagation(keys: readonly string[]) {
   const allowed = new Set(keys.filter((key) => token.test(key) && !reserved.has(key)));

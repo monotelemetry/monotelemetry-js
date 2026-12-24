@@ -4,7 +4,7 @@ import { context, reporting, snapshot, type Fields } from "./context.js";
 import {
   exporter,
   traceContext,
-  type NativeLogger,
+  type NativeRecord,
   type OtlpOptions,
   type TraceContext,
 } from "./otlp.js";
@@ -52,8 +52,8 @@ function emitter(options: Options, caller?: Emit) {
   const source = snapshot(options.source);
   const output = otlp && exporter(source, otlp);
 
-  function send(record: Event, span: TraceContext | undefined, logger?: NativeLogger) {
-    output?.emit(record, span, logger);
+  function send(record: Event, span: TraceContext | undefined, native?: NativeRecord) {
+    output?.emit(record, span, native);
     if (sink) reporting.run(true, sink, { ...record, body: structuredClone(record.body) });
     else if (!output) process.stdout.write(JSON.stringify(record) + "\n");
   }
@@ -73,12 +73,24 @@ function emitter(options: Options, caller?: Emit) {
 
   return {
     event: emit,
-    capture({ component, span, logger, ...record }: Captured) {
+    capture({ span, native, ...record }: Captured) {
       const trace = traceContext(span);
       if (trace) {
-        record.context = { trace_id: trace.traceId, span_id: trace.spanId, ...record.context };
+        record.context = { traceId: trace.traceId, spanId: trace.spanId, ...record.context };
       }
-      send({ ...record, source: { component, ...source } }, trace, logger);
+      const origin: Record<string, string> = { component: native.scope.name, ...source };
+      const file = native.attributes["code.file.path"];
+      const line = native.attributes["code.line.number"];
+      if (
+        typeof file === "string" &&
+        file &&
+        typeof line === "number" &&
+        Number.isSafeInteger(line) &&
+        line > 0
+      ) {
+        origin.location ??= `${file}:${line}`;
+      }
+      send({ ...record, source: origin }, trace, native);
     },
     async flush() {
       await output?.flush();

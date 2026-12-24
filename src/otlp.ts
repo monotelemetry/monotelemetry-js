@@ -8,6 +8,13 @@ export interface OtlpOptions {
   timeoutMs?: number;
 }
 
+let otel: typeof import("@opentelemetry/api") | undefined;
+try {
+  otel = require("@opentelemetry/api");
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== "MODULE_NOT_FOUND") throw error;
+}
+
 const resourceNames = new Map([
   ["service", "service.name"],
   ["version", "service.version"],
@@ -35,6 +42,15 @@ function attributes(fields: Body) {
   return entries;
 }
 
+function traceFields() {
+  if (!otel) return;
+  const span = otel.trace.getActiveSpan()?.spanContext();
+  if (!span || !otel.isSpanContextValid(span)) return;
+  const { traceId, spanId, traceFlags: flags } = span;
+  if (!Number.isInteger(flags) || flags < 0 || flags > 255) return;
+  return { traceId, spanId, flags };
+}
+
 function log(record: Event) {
   const { source, context, body } = record;
   const location = source.location?.match(/^(.+):(\d+)$/);
@@ -47,6 +63,7 @@ function log(record: Event) {
   if (location) fields["code.line.number"] = Number(location[2]);
   return {
     eventName: record.name,
+    ...traceFields(),
     timeUnixNano: String(BigInt(Date.parse(record.time)) * 1000000n),
     attributes: attributes(fields),
   };

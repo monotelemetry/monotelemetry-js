@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { context, trace, ROOT_CONTEXT } from "@opentelemetry/api";
+import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import { TracerProvider } from "@opentelemetry/sdk-trace";
+import * as mtel from "monotelemetry";
+
+test("OTLP captures the active OpenTelemetry span at emission and keeps domain IDs independent", async (t) => {
+  const manager = new AsyncLocalStorageContextManager().enable();
+  context.setGlobalContextManager(manager);
+  const provider = new TracerProvider({ spanProcessors: [] });
+  const tracer = provider.getTracer("comments");
+  const requests = [];
+  const receiver = createServer(async (req, res) => {
+    let data = "";
+    for await (const chunk of req) data += chunk;
+    requests.push(...JSON.parse(data).resourceLogs[0].scopeLogs[0].logRecords);
+    res.end("{}");
+  });
+  receiver.listen(0, "127.0.0.1");
+  t.after(async () => {
+    receiver.close();
+    context.disable();
+    await provider.shutdown();
+  });
+  await once(receiver, "listening");
+  const sdk = mtel.createEmitter({
+    source: { service: "comments" },
+    otlp: { endpoint: "http://127.0.0.1:" + receiver.address().port, intervalMs: 60000 },
+  });
+  const ids = { trace_id: "a".repeat(32), span_id: "b".repeat(16), trace_flags: "01" };
+  const expected = new Map();
+  await mtel.scope(ids).run(async () => {
+    sdk.event("no.span");
+    await Promise.all(
+      ["first", "second"].map((name) =>
+        tracer.startActiveSpan(name, async (span) => {
+          const { traceId, spanId, traceFlags: flags } = span.spanContext();
+          expected.set(name, { traceId, spanId, flags });
+          await setImmediate();
+          sdk.event(name);
+          span.end();
+        }),
+      ),
+    );
+    const remote = {
+      traceId: "1".repeat(32),
+      spanId: "2".repeat(16),
+      traceFlags: 0,
+      isRemote: true,
+    };
+    expected.set("remote", { traceId: remote.traceId, spanId: remote.spanId, flags: 0 });
+    context.with(trace.setSpanContext(ROOT_CONTEXT, remote), () => sdk.event("remote"));
+    context.with(trace.setSpanContext(ROOT_CONTEXT, { ...remote, spanId: "0".repeat(16) }), () =>
+      sdk.event("invalid.span"),
+    );
+    context.with(trace.setSpanContext(ROOT_CONTEXT, { ...remote, traceFlags: 256 }), () =>
+      sdk.event("invalid.flags"),
+    );
+  });
+  await tracer.startActiveSpan("export", async (span) => {
+    await sdk.flush();
+    span.end();
+  });
+  assert.deepEqual(requests.map((record) => record.eventName).sort(), [
+    "first",
+    "invalid.flags",
+    "invalid.span",
+    "no.span",
+    "remote",
+    "second",
+  ]);
+  for (const record of requests) {
+    const actual = Object.fromEntries(
+      Object.entries(record).filter(([key]) => ["traceId", "spanId", "flags"].includes(key)),
+    );
+    assert.deepEqual(actual, expected.get(record.eventName) ?? {});
+    const values = record.attributes.find((item) => item.key === "mtel.context").value.kvlistValue
+      .values;
+    assert.deepEqual(
+      Object.fromEntries(values.map((item) => [item.key, item.value.stringValue])),
+      ids,
+    );
+  }
+});

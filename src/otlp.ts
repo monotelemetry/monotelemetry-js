@@ -64,7 +64,8 @@ export interface TraceContext {
 export function traceContext(
   span: TraceContext | undefined = otel?.trace.getActiveSpan()?.spanContext(),
 ) {
-  if (!span || !otel?.isValidTraceId(span.traceId) || !otel.isValidSpanId(span.spanId)) return;
+  if (!span || !/^(?!0{32}$)[0-9a-f]{32}$/i.test(span.traceId)) return;
+  if (!/^(?!0{16}$)[0-9a-f]{16}$/i.test(span.spanId)) return;
   const flags = span.traceFlags;
   if (!Number.isInteger(flags) || flags < 0 || flags > 255) return;
   return span;

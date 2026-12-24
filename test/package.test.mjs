@@ -1,9 +1,11 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { test } from "node:test";
+import { TracerProvider } from "@opentelemetry/sdk-trace";
 
 test("packaged CommonJS and TypeScript ESM consumers emit identical comment records", (t) => {
   const cwd = mkdtempSync(resolve(tmpdir(), "monotelemetry-(node)-"));
@@ -26,6 +28,20 @@ test("packaged CommonJS and TypeScript ESM consumers emit identical comment reco
     ],
     { cwd },
   );
+  const mtel = createRequire(resolve(cwd, "package.json"))("monotelemetry");
+  const records = [];
+  const sdk = mtel.createEmitter({ source: { service: "worker" }, sink: (r) => records.push(r) });
+  const provider = new TracerProvider({ spanProcessors: [sdk.spanProcessor()] });
+  t.after(() => provider.shutdown());
+  const span = provider.getTracer("jobs").startSpan("deliver");
+  span.addEvent("comment.sent");
+  span.end();
+  assert.equal(records.length, 3);
+  for (const record of records) {
+    assert.equal(record.context.traceId, span.spanContext().traceId);
+    assert.equal(record.context.spanId, span.spanContext().spanId);
+  }
+
   cpSync("test/fixtures", cwd, { recursive: true });
   execFileSync(
     process.execPath,

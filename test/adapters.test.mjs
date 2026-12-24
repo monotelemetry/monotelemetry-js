@@ -190,6 +190,7 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
   });
   assert.deepEqual(fields("comment.posted", "source"), { service: "comments", component: "pino" });
   assert.deepEqual(fields("comment.posted", "body"), {
+    event: "comment.posted",
     msg: "published C9",
     message: "field",
     level: "30",
@@ -201,6 +202,7 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
   assert.equal(events["comment.posted"].severityText, "info");
   assert.deepEqual(fields("review.queued", "source"), { service: "audit", component: "winston" });
   assert.deepEqual(fields("review.queued", "body"), {
+    eventName: "review.queued",
     message: "pending review",
     level: "warn",
     reasons: { values: [{ stringValue: "link" }] },

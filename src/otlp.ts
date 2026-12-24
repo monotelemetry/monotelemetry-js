@@ -1,0 +1,130 @@
+import type { Body, Event, Fields, Value } from "./index.js";
+
+export interface OtlpOptions {
+  endpoint: string;
+  headers?: Fields;
+  batchSize?: number;
+  intervalMs?: number;
+  timeoutMs?: number;
+}
+
+const resourceNames = new Map([
+  ["service", "service.name"],
+  ["version", "service.version"],
+  ["instance_id", "service.instance.id"],
+  ["env", "deployment.environment.name"],
+  ["region", "cloud.region"],
+]);
+
+function encode(value: Value): object {
+  if (value == null) return {};
+  if (typeof value === "string") return { stringValue: value };
+  if (typeof value === "boolean") return { boolValue: value };
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) ? { intValue: String(value) } : { doubleValue: value };
+  }
+  if (Array.isArray(value)) return { arrayValue: { values: value.map(encode) } };
+  return { kvlistValue: { values: attributes(value as Body) } };
+}
+
+function attributes(fields: Body) {
+  const entries = [];
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined) entries.push({ key, value: encode(value) });
+  }
+  return entries;
+}
+
+function log(record: Event) {
+  const { source, context, body } = record;
+  const location = source.location?.match(/^(.+):(\d+)$/);
+  const fields: Record<string, Value> = {
+    "mtel.body": body,
+    "mtel.source": source,
+    "mtel.context": context,
+  };
+  if (source.location) fields["code.file.path"] = location?.[1] ?? source.location;
+  if (location) fields["code.line.number"] = Number(location[2]);
+  return {
+    eventName: record.name,
+    timeUnixNano: String(BigInt(Date.parse(record.time)) * 1000000n),
+    attributes: attributes(fields),
+  };
+}
+
+export function exporter(source: Fields, options: OtlpOptions) {
+  const { endpoint, batchSize = 256, intervalMs = 1000, timeoutMs = 5000 } = options;
+  const url = new URL(endpoint);
+  if (url.pathname === "/") url.pathname = "/v1/logs";
+  if (url.protocol !== "http:" && url.protocol !== "https:")
+    throw new TypeError("Expected HTTP(S) OTLP endpoint");
+  for (const n of [batchSize, intervalMs, timeoutMs]) {
+    if (!Number.isSafeInteger(n) || n < 1)
+      throw new RangeError("OTLP limits must be positive integers");
+  }
+  const resource = {
+    attributes: Object.entries(source)
+      .filter(([key]) => key !== "component" && key !== "location")
+      .map(([key, value]) => {
+        const alias = resourceNames.get(key);
+        return { key: alias && !Object.hasOwn(source, alias) ? alias : key, value: encode(value) };
+      }),
+  };
+  const headers = new Headers(options.headers);
+  headers.set("content-type", "application/json");
+  const queue: ReturnType<typeof log>[] = [];
+  let pending: Promise<void> | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let failure: unknown;
+
+  async function send(logRecords: typeof queue) {
+    const scopeLogs = [{ scope: { name: "monotelemetry" }, logRecords }];
+    const res = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ resourceLogs: [{ resource, scopeLogs }] }),
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`OTLP returned HTTP ${res.status}`);
+    const rejected = text && JSON.parse(text).partialSuccess?.rejectedLogRecords;
+    if (Number(rejected) > 0) throw new Error(`OTLP rejected ${rejected} records`);
+  }
+
+  function start() {
+    if (pending || !queue.length) return;
+    clearTimeout(timer);
+    timer = undefined;
+    pending = send(queue.splice(0, batchSize))
+      .catch((error) => {
+        failure ??= error;
+      })
+      .finally(() => {
+        pending = undefined;
+        start();
+      });
+  }
+
+  return {
+    emit(record: Event) {
+      if (queue.length >= Math.max(2048, batchSize)) {
+        failure ??= new Error("OTLP queue full");
+        return;
+      }
+      queue.push(log(record));
+      if (pending) return;
+      if (queue.length >= batchSize) start();
+      else timer ??= setTimeout(start, intervalMs).unref();
+    },
+    async flush() {
+      start();
+      while (pending) await pending;
+      if (failure) {
+        const error = failure;
+        failure = undefined;
+        throw error;
+      }
+    },
+  };
+}

@@ -5,10 +5,11 @@
   "license": "Apache-2.0",
   "repository": "github:monotelemetry/monotelemetry-js",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.15.0"
   },
   "files": [
-    "dist"
+    "dist",
+    "schemas"
   ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -20,7 +21,27 @@
     "./grpc": {
       "types": "./dist/grpc.d.ts",
       "default": "./dist/grpc.js"
-    }
+    },
+    "./clickhouse": {
+      "types": "./dist/clickhouse.d.ts",
+      "default": "./dist/clickhouse.js"
+    },
+    "./duckdb": {
+      "types": "./dist/duckdb.d.ts",
+      "default": "./dist/duckdb.js"
+    },
+    "./scopedb": {
+      "types": "./dist/scopedb.d.ts",
+      "default": "./dist/scopedb.js"
+    },
+    "./snowflake": {
+      "types": "./dist/snowflake.d.ts",
+      "default": "./dist/snowflake.js"
+    },
+    "./clickhouse/schema.sql": "./schemas/clickhouse/schema.sql",
+    "./duckdb/schema.sql": "./schemas/duckdb/schema.sql",
+    "./scopedb/catalog.json": "./schemas/scopedb/catalog.json",
+    "./snowflake/schema.sql": "./schemas/snowflake/schema.sql"
   },
   "scripts": {
     "build": "tsc",
@@ -28,26 +49,50 @@
     "test": "npm run build && node --test test/*.test.mjs"
   },
   "peerDependencies": {
+    "@clickhouse/client": "^1.26.0",
+    "@duckdb/node-api": "^2.0.1-r.2",
     "@grpc/grpc-js": "^1.14.0",
-    "@opentelemetry/api": "^1.9.0"
+    "scopedb": "^0.6.0",
+    "snowflake-sdk": "^3.5.0"
   },
   "peerDependenciesMeta": {
+    "@clickhouse/client": {
+      "optional": true
+    },
+    "@duckdb/node-api": {
+      "optional": true
+    },
     "@grpc/grpc-js": {
       "optional": true
     },
-    "@opentelemetry/api": {
+    "scopedb": {
+      "optional": true
+    },
+    "snowflake-sdk": {
       "optional": true
     }
   },
   "devDependencies": {
+    "@clickhouse/client": "^1.26.0",
+    "@duckdb/node-api": "^2.0.1-r.2",
     "@grpc/grpc-js": "^1.14.7",
-    "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/context-async-hooks": "^3.2.0",
     "@opentelemetry/sdk-trace": "^3.2.0",
     "@types/node": "^22.0.0",
     "express": "^5.3.0",
     "pino": "^10.4.0",
+    "scopedb": "^0.6.0",
+    "snowflake-sdk": "^3.5.0",
     "typescript": "~5.9.3",
     "winston": "^3.19.0"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/core": "^3.2.0",
+    "@opentelemetry/otlp-exporter-base": "0.303.0",
+    "@opentelemetry/otlp-transformer": "0.303.0",
+    "@opentelemetry/resources": "^3.2.0",
+    "@opentelemetry/sdk-logs": "^3.2.0",
+    "otel-api-1-9": "npm:@opentelemetry/api@~1.9.0"
   }
 }

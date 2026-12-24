@@ -1,6 +1,6 @@
 import { basename, extname } from "node:path";
 import { adapters, type Captured } from "./adapters.js";
-import { context, reporting, snapshot, type Fields } from "./context.js";
+import { context, deliver, reporting, snapshot, type Fields } from "./context.js";
 import {
   exporter,
   traceContext,
@@ -11,6 +11,7 @@ import {
 
 export { context, scope, type Fields } from "./context.js";
 export { propagation } from "./propagation.js";
+export type { SinkOptions } from "./batch.js";
 export type { OtlpOptions } from "./otlp.js";
 
 export type Value = string | number | boolean | null | undefined | readonly Value[] | Body;
@@ -24,9 +25,15 @@ export interface Event {
   readonly body: Body;
 }
 
+export interface Sink {
+  emit(record: Event): void;
+  flush(): Promise<void>;
+  shutdown(): Promise<void>;
+}
+
 export interface Options {
   source: Fields;
-  sink?: (record: Event) => void;
+  sink?: Sink | ((record: Event) => void);
   otlp?: OtlpOptions;
   captureLocation?: boolean;
 }
@@ -53,11 +60,39 @@ function emitter(options: Options, caller?: Emit) {
   const { sink, captureLocation = true, otlp } = options;
   const source = snapshot(options.source);
   const output = otlp && exporter(source, otlp);
+  let closing: Promise<void> | undefined;
 
   function send(record: Event, span: TraceContext | undefined, native?: NativeRecord) {
+    if (closing) return;
     output?.emit(record, span, native);
-    if (sink) reporting.run(true, sink, { ...record, body: structuredClone(record.body) });
-    else if (!output) process.stdout.write(JSON.stringify(record) + "\n");
+    if (sink && span && !native) {
+      record = {
+        ...record,
+        context: { traceId: span.traceId, spanId: span.spanId, ...record.context },
+      };
+    }
+    if (typeof sink === "function") {
+      deliver(() => sink({ ...record, body: structuredClone(record.body) }));
+    } else if (sink) {
+      deliver(() => sink.emit(record));
+    } else if (!output) {
+      process.stdout.write(JSON.stringify(record) + "\n");
+    }
+  }
+
+  async function finish(action: "flush" | "shutdown") {
+    const results = await Promise.allSettled([
+      output?.[action](),
+      typeof sink === "object" && deliver(async () => sink[action]()),
+    ]);
+    const failures = results.filter((result) => result.status === "rejected");
+    if (failures.length > 1) {
+      throw new AggregateError(
+        failures.map((result) => result.reason),
+        "OTLP and sink writes failed",
+      );
+    }
+    if (failures[0]) throw failures[0].reason;
   }
 
   function emit(name: string, body: Body = {}): void {
@@ -95,15 +130,18 @@ function emitter(options: Options, caller?: Emit) {
       }
       send({ ...record, source: origin }, trace, native);
     },
-    async flush() {
-      await output?.flush();
+    flush() {
+      return closing ?? finish("flush");
+    },
+    shutdown() {
+      return (closing ??= finish("shutdown"));
     },
   };
 }
 
 export function createEmitter(options: Options) {
-  const { event, capture, flush } = emitter(options);
-  return { event, flush, ...adapters(capture, flush) };
+  const { event, capture, flush, shutdown } = emitter(options);
+  return { event, flush, shutdown, ...adapters(capture, flush) };
 }
 
 let active: ReturnType<typeof emitter> | undefined;
@@ -118,6 +156,15 @@ export function event(name: string, body?: Body): void {
 
 export async function flush(): Promise<void> {
   await active?.flush();
+}
+
+export async function shutdown(): Promise<void> {
+  const current = active;
+  try {
+    await current?.shutdown();
+  } finally {
+    if (active === current) active = undefined;
+  }
 }
 
 export const { logStream, spanProcessor } = adapters((record) => active?.capture(record), flush);

@@ -117,7 +117,7 @@ export function adapters(capture: (record: Captured) => void, flush: () => Promi
         }
         if (!fields || typeof fields !== "object") return done();
         const { [line ? "time" : "timestamp"]: time, ...body } = fields;
-        const name = text(body.event) ?? text(body.eventName) ?? "log.record";
+        const name = text(body.event) ?? text(body.eventName) ?? "log";
         if (!line && typeof chunk[Symbol.for("level")] === "string") {
           body.level = chunk[Symbol.for("level")];
         }

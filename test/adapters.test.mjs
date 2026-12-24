@@ -72,7 +72,7 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   const provider = new TracerProvider({ spanProcessors: [mtel.spanProcessor()] });
   const tracer = provider.getTracer("moderation");
-  const outgoing = channel("undici:request:create");
+  const outgoing = channel("http.client.request.start");
   let requests = 0;
   function onRequest() {
     if (++requests > 2) return;
@@ -128,7 +128,7 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
       "review.started",
       "span.ended",
       "span.ended",
-      "log.record",
+      "log",
     ],
   );
   assert.equal(records[3].time, "2023-11-14T22:13:20.123456789Z");
@@ -193,8 +193,8 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
     event: "comment.posted",
     msg: "published C9",
     message: "field",
-    level: "30",
-    characters: "128",
+    level: 30,
+    characters: 128,
   });
   assert.equal(events["comment.posted"].timeUnixNano, "1700000000123000000");
   assert.deepEqual(events["comment.posted"].body, { stringValue: "published C9" });
@@ -215,14 +215,14 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
     service: "comments",
     component: "moderation",
   });
-  assert.deepEqual(fields("review.started", "body"), { mentions: "2" });
+  assert.deepEqual(fields("review.started", "body"), { mentions: 2 });
   assert.equal(events["review.started"].timeUnixNano, "1700000000123456789");
-  assert.equal(events["log.record"].traceId, undefined);
-  assert.deepEqual(fields("log.record", "context"), {});
-  assert.deepEqual(fields("log.record", "body"), { level: "40", msg: "missing C11" });
+  assert.equal(events["log"].traceId, undefined);
+  assert.deepEqual(fields("log", "context"), {});
+  assert.deepEqual(fields("log", "body"), { level: 40, msg: "missing C11" });
 });
 
-test("only native logs promote their message and level, even with matching names and components", async (t) => {
+test("logs share native severity and message fields across capture and direct emission", async (t) => {
   const { logs, endpoint } = await collector(t);
   const records = [];
   const sdk = mtel.createEmitter({
@@ -286,19 +286,22 @@ test("only native logs promote their message and level, even with matching names
   const ids = { traceId: "domain", spanId: "custom", trace_id: "tenant", span_id: "order" };
   const fields = { level: "error", msg: "pino field", message: "winston field" };
   const span = mtel.scope(ids).run(() =>
-    provider.getTracer("pino").startActiveSpan("log.record", { attributes: fields }, (active) => {
+    provider.getTracer("pino").startActiveSpan("log", { attributes: fields }, (active) => {
       for (const [level] of pinoLevels) logger[level]("pino " + level);
       for (const [level, , logger = win] of winstonLevels) {
         logger.log(level, "winston " + level, { msg: "metadata" });
       }
+      sdk.event("log", fields);
+      sdk.event("log", { level: 40, msg: "pino warn" });
       sdk.event("log.record", fields);
-      active.addEvent("log.record", fields);
+      sdk.event("log", { level: "error" });
+      active.addEvent("log", fields);
       active.end();
       return active.spanContext();
     }),
   );
   await provider.forceFlush();
-  assert.equal(logs.length, pinoLevels.length + winstonLevels.length + 4);
+  assert.equal(logs.length, pinoLevels.length + winstonLevels.length + 7);
   assert.equal(records.length, logs.length);
   for (const [i, log] of logs.entries()) {
     assert.deepEqual(Object.keys(records[i]).sort(), ["body", "context", "name", "source", "time"]);
@@ -312,16 +315,17 @@ test("only native logs promote their message and level, even with matching names
       ids,
     );
   }
+  const byMessage = (msg) => logs.find((entry) => entry.body?.stringValue === msg);
   let index = 1;
   for (const [level, raw, expected] of pinoLevels) {
-    const log = logs[index];
+    const log = byMessage("pino " + level);
     assert.deepEqual(records[index++].body, { level: raw, msg: "pino " + level });
     assert.equal(log.severityNumber, expected);
     assert.equal(log.severityText, level === "audit" ? undefined : level);
     assert.deepEqual(log.body, { stringValue: "pino " + level });
   }
   for (const [level, expected] of winstonLevels) {
-    const log = logs[index];
+    const log = byMessage("winston " + level);
     assert.deepEqual(records[index++].body, {
       level,
       message: "winston " + level,
@@ -331,7 +335,20 @@ test("only native logs promote their message and level, even with matching names
     assert.equal(log.severityText, level);
     assert.deepEqual(log.body, { stringValue: "winston " + level });
   }
-  for (const log of [logs[0], ...logs.slice(index)]) {
+  for (const [msg, severity, label] of [
+    ["winston field", 17, "error"],
+    ["pino warn", 13, "warn"],
+  ]) {
+    const matches = logs.filter((log) => log.body?.stringValue === msg);
+    assert.equal(matches.length, 2);
+    for (const log of matches) {
+      assert.equal(log.severityNumber, severity);
+      assert.equal(log.severityText, label);
+    }
+  }
+  const plain = logs.filter((log) => log.body === undefined);
+  assert.deepEqual(plain.map((log) => log.eventName).sort(), ["log", "log.record", "span.ended", "span.started"]);
+  for (const log of plain) {
     assert.equal(log.severityNumber, undefined);
     assert.equal(log.severityText, undefined);
     assert.equal(log.body, undefined);
@@ -372,10 +389,12 @@ test("Pino and Winston keep exception details without inferring failures from lo
   assert.equal(logs.length, 6);
   assert.deepEqual(
     groups[0].scopeLogs.map((s) => s.scope.name),
-    ["api", "audit", "api", "monotelemetry"],
+    ["api", "audit", "monotelemetry"],
   );
-  for (const [i, failure] of failures.entries()) {
-    const attrs = attributes(logs[i]);
+  for (const failure of failures) {
+    const attrs = attributes(logs.find((log) =>
+      attributes(log)["exception.message"]?.stringValue === failure.message
+    ));
     assert.equal(attrs["exception.type"].stringValue, failure.name);
     assert.equal(attrs["exception.message"].stringValue, failure.message);
     assert.equal(attrs["exception.stacktrace"].stringValue, failure.stack);
@@ -387,8 +406,10 @@ test("Pino and Winston keep exception details without inferring failures from lo
   assert.equal(records[1].body.stack, failures[1].stack);
   assert.equal(records[2].body.error.name, "SyntaxError");
   assert.equal(records[2].body["error.type"], "invalid_json");
-  assert.equal(logs[1].body.stringValue, "price");
-  for (const log of logs.slice(3)) {
+  assert.equal(logs.find((log) => attributes(log)["exception.type"]?.stringValue === "RangeError").body.stringValue, "price");
+  const plain = logs.filter((log) => !attributes(log)["exception.message"]);
+  assert.equal(plain.length, 3);
+  for (const log of plain) {
     const attrs = attributes(log);
     assert.equal(attrs["error.type"], undefined);
     assert.equal(attrs["exception.type"], undefined);
@@ -481,7 +502,7 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
   assert.deepEqual(attributes(groups[0].resource), {
     "service.name": { stringValue: "detected" },
     "host.name": { stringValue: "db" },
-    "process.pid": { intValue: "51" },
+    "process.pid": { intValue: 51 },
   });
   const scope = groups[0].scopeLogs[0];
   assert.equal(scope.schemaUrl, "https://example.org/scope");
@@ -506,16 +527,16 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
   assert.equal(ex["exception.stacktrace"].stringValue, error.stack);
   assert.equal(ex["error.type"], undefined);
   const event = attributes(logs[2]);
-  assert.equal(event["http.response.status_code"].intValue, "403");
+  assert.equal(event["http.response.status_code"].intValue, 403);
   assert.equal(event["error.type"].stringValue, "unauthorized");
-  assert.deepEqual(event.ids.arrayValue.values, [{ intValue: "1" }, { intValue: "2" }]);
+  assert.deepEqual(event.ids.arrayValue.values, [{ intValue: 1 }, { intValue: 2 }]);
   assert(event["mtel.body"].kvlistValue);
   assert.equal(records[2].body["mtel.body"], "inside");
   assert.equal(logs[2].droppedAttributesCount, 1);
   const last = attributes(logs[3]);
   assert.equal(last["db.operation.name"].stringValue, "SELECT");
   assert.equal(last["error.type"].stringValue, "denied");
-  assert.equal(last["code.line.number"].intValue, "12");
+  assert.equal(last["code.line.number"].intValue, 12);
   assert.equal(last.success.boolValue, false);
   assert(last["mtel.source"].kvlistValue);
   assert.equal(records[3].source.location, "C:\\src\\db.ts:12");

@@ -77,7 +77,7 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
   assert.equal(Object.hasOwn(body, "optional"), false);
   assert.deepEqual(body.missing.arrayValue.values, [{}, {}]);
   assert.deepEqual(context.user_id, { stringValue: "U7" });
-  assert.deepEqual(body.mentions, { intValue: "2" });
+  assert.deepEqual(body.mentions, { intValue: 2 });
   assert.deepEqual(body.ids.arrayValue.values, [{ stringValue: "U2" }, { stringValue: "U5" }]);
   assert.deepEqual(body.body.kvlistValue.values, [{ key: "complete", value: { boolValue: true } }]);
   assert.equal(attrs["code.file.path"].stringValue, "otlp.test.mjs");
@@ -109,7 +109,7 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
     "deployment.environment.name": { stringValue: "production" },
     "cloud.availability_zone": { stringValue: "zone-1" },
     "host.name": { stringValue: "worker" },
-    "process.pid": { intValue: "531" },
+    "process.pid": { intValue: 531 },
     "k8s.cluster.name": { stringValue: "cluster-a" },
     "k8s.namespace.name": { stringValue: "test" },
     "k8s.pod.name": { stringValue: "pod-1" },
@@ -122,7 +122,7 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
   assert.equal(localFields["error.type"].stringValue, "domain");
   assert.equal(attrs2["error.type"], undefined);
   assert.equal(attrs2["code.file.path"].stringValue, "C:\\src\\app.ts");
-  assert.equal(attrs2["code.line.number"].intValue, "42");
+  assert.equal(attrs2["code.line.number"].intValue, 42);
   mtel.init({
     source: {
       service: "alias",
@@ -173,6 +173,44 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
     await assert.rejects(mtel.flush());
     assert.equal(requests.at(-1).path, path);
   }
+});
+
+test("shutdown drains records queued during a flush and reports final rejections", async (t) => {
+  const first = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const received = [];
+  const server = createServer(async (req, res) => {
+    let data = "";
+    for await (const chunk of req) data += chunk;
+    const { logRecords } = JSON.parse(data).resourceLogs[0].scopeLogs[0];
+    received.push(...logRecords.map((record) => record.eventName));
+    if (received.length === 1) {
+      first.resolve();
+      await release.promise;
+    }
+    if (req.url === "/partial")
+      return res.end(JSON.stringify({ partialSuccess: { rejectedLogRecords: "1" } }));
+    res.end("{}");
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const endpoint = "http://127.0.0.1:" + server.address().port;
+  const app = mtel.createEmitter({ source: {}, otlp: { endpoint } });
+  app.event("comment.posted");
+  const flushing = app.flush();
+  await first.promise;
+  app.event("comment.indexed");
+  const closing = app.shutdown();
+  app.event("comment.deleted");
+  release.resolve();
+  await Promise.all([flushing, closing, app.shutdown()]);
+  assert.deepEqual(received, ["comment.posted", "comment.indexed"]);
+
+  mtel.init({ source: {}, otlp: { endpoint: endpoint + "/partial" } });
+  mtel.event("comment.flagged");
+  await assert.rejects(mtel.shutdown(), /OTLP rejected 1 records/);
+  assert.equal(received.at(-1), "comment.flagged");
 });
 
 test("API requests and audit records share scoped IDs but use independent exporters", async (t) => {

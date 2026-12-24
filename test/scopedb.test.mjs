@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { channel } from "node:diagnostics_channel";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { buffer } from "node:stream/consumers";
+import { test } from "node:test";
+import { gunzipSync } from "node:zlib";
+import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import { isTracingSuppressed } from "@opentelemetry/core";
+import * as mtel from "monotelemetry";
+import { ScopeDBSink } from "monotelemetry/scopedb";
+import { context, ROOT_CONTEXT, trace } from "otel-api-1-9";
+import { Client } from "scopedb";
+
+async function receiver(t, respond) {
+  const server = createServer(async (req, res) => {
+    const body = gunzipSync(await buffer(req)).toString();
+    respond(req, res, body.trim().split("\n").map(JSON.parse));
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  return "http://127.0.0.1:" + server.address().port;
+}
+
+test("CommonJS can connect with the ESM ScopeDB client", async (t) => {
+  const require = createRequire(import.meta.url);
+  const batches = [];
+  const endpoint = await receiver(t, (req, res, rows) => {
+    batches.push([req.url, req.headers.authorization, rows[0].name]);
+    res.end(JSON.stringify({ num_rows_inserted: rows.length }));
+  });
+  const { ScopeDBSink } = require("monotelemetry/scopedb");
+  const sink = await ScopeDBSink.connect(endpoint, { apiKey: "test", table: "comments" });
+  const app = require("monotelemetry").createEmitter({ source: {}, sink });
+  app.event("comment.posted");
+  await app.shutdown();
+  assert.deepEqual(batches, [
+    [
+      "/v1/catalog/databases/scopedb/schemas/public/tables/comments/ingest",
+      "Bearer test",
+      "comment.posted",
+    ],
+  ]);
+});
+
+test("OTel 1.9 started after the database client correlates events and skips exporter requests", async (t) => {
+  const rows = [];
+  const endpoint = await receiver(t, (req, res, batch) => {
+    rows.push(...batch);
+    res.end(JSON.stringify({ num_rows_inserted: batch.length }));
+  });
+  const sink = await ScopeDBSink.connect(endpoint);
+  const records = [];
+  const collector = createServer(async (req, res) => {
+    const { resourceLogs } = JSON.parse((await buffer(req)).toString());
+    records.push(...resourceLogs[0].scopeLogs[0].logRecords);
+    res.end("{}");
+  });
+  collector.listen(0, "127.0.0.1");
+  await once(collector, "listening");
+  const requests = [];
+  const watch = () => requests.push(isTracingSuppressed(context.active()));
+  const channels = [channel("undici:request:create"), channel("http.client.request.start")];
+  for (const ch of channels) ch.subscribe(watch);
+  t.after(() => {
+    for (const ch of channels) ch.unsubscribe(watch);
+    context.disable();
+    collector.close();
+  });
+  context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  const app = mtel.createEmitter({
+    source: { service: "comments" },
+    otlp: { endpoint: "http://127.0.0.1:" + collector.address().port },
+    sink,
+  });
+  const ids = { traceId: "a".repeat(32), spanId: "b".repeat(16) };
+  context.with(trace.setSpanContext(ROOT_CONTEXT, { ...ids, traceFlags: 1 }), () => {
+    app.event("comment.posted");
+    mtel.scope({ traceId: "own" }).run(() => app.event("comment.hidden"));
+  });
+  app.event("comment.restored");
+  await app.shutdown();
+  assert.deepEqual(
+    rows.map((r) => r.context),
+    [ids, { ...ids, traceId: "own" }, {}],
+  );
+  assert.deepEqual(
+    records.map((r) => r.traceId),
+    [ids.traceId, ids.traceId, undefined],
+  );
+  assert.deepEqual(
+    records.map((r) => r.spanId),
+    [ids.spanId, ids.spanId, undefined],
+  );
+  assert.deepEqual(requests, [true, true]);
+});
+
+test("ScopeDB exports scoped events on flush and shutdown without capturing its own requests", async (t) => {
+  const batches = [];
+  const endpoint = await receiver(t, (req, res, rows) => {
+    batches.push({ method: req.method, path: req.url, rows });
+    res.end(JSON.stringify({ num_rows_inserted: rows.length }));
+  });
+  const client = new Client(endpoint, {
+    fetch(url, init) {
+      mtel.event("client.request");
+      return fetch(url, init);
+    },
+  });
+  const sink = new ScopeDBSink(client, { table: "telemetry.audit.comments" });
+  const source = { service: "comments", version: "1.0" };
+  mtel.init({ source, sink, captureLocation: false });
+  t.after(mtel.shutdown);
+  const context = { user_id: "U7", comment_id: "C9" };
+  const body = { count: 2, recipients: ["U1", "U2"], review: { done: false, reason: null } };
+  mtel.scope(context).run(() => {
+    mtel.event("comment.posted", body);
+    mtel.event("mention.sent", { recipient_id: "U1" });
+  });
+  await mtel.flush();
+  assert.equal(batches.length, 1);
+  const [posted, sent] = batches[0].rows;
+  const time = new Date(posted.time).toISOString();
+  assert.deepEqual(posted, { time, name: "comment.posted", source, context, body });
+  assert.deepEqual(sent.context, context);
+  mtel.event("worker.stopped");
+  await Promise.all([mtel.shutdown(), mtel.shutdown()]);
+  assert.deepEqual(
+    batches.map(({ rows }) => rows.map((row) => row.name)),
+    [["comment.posted", "mention.sent"], ["worker.stopped"]],
+  );
+  for (const batch of batches) {
+    assert.equal(batch.method, "POST");
+    assert.equal(
+      batch.path,
+      "/v1/catalog/databases/telemetry/schemas/audit/tables/comments/ingest",
+    );
+  }
+});
+
+test("ScopeDB reports missing tables without exposing credentials or modifying the catalog", async (t) => {
+  const requests = [];
+  const endpoint = await receiver(t, (req, res, rows) => {
+    requests.push([req.method, req.url, rows[0].name]);
+    if (requests.length === 1) {
+      const error = { code: "not_found", message: "missing table " + req.headers.authorization };
+      return res.writeHead(404).end(JSON.stringify({ error }));
+    }
+    res.end(JSON.stringify({ num_rows_inserted: rows.length }));
+  });
+  const client = new Client(endpoint, { apiKey: "local-test-key" });
+  const sdk = mtel.createEmitter({ source: {}, sink: new ScopeDBSink(client) });
+  t.after(sdk.shutdown);
+  sdk.event("first");
+  await assert.rejects(sdk.flush(), {
+    message: "ScopeDBSink write failed (1 failed, 0 ambiguous, 0 dropped)",
+  });
+  sdk.event("second");
+  await sdk.shutdown();
+  const path = "/v1/catalog/databases/scopedb/schemas/public/tables/events/ingest";
+  assert.deepEqual(requests, [
+    ["POST", path, "first"],
+    ["POST", path, "second"],
+  ]);
+});

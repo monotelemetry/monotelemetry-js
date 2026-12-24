@@ -1,3 +1,4 @@
+import { reporting } from "./context.js";
 import type { Body, Event, Fields, Value } from "./index.js";
 
 export interface OtlpOptions {
@@ -42,17 +43,24 @@ function attributes(fields: Body) {
   return entries;
 }
 
-function traceFields() {
-  if (!otel) return;
-  const span = otel.trace.getActiveSpan()?.spanContext();
-  if (!span || !otel.isSpanContextValid(span)) return;
-  const { traceId, spanId, traceFlags: flags } = span;
-  if (!Number.isInteger(flags) || flags < 0 || flags > 255) return;
-  return { traceId, spanId, flags };
+export interface TraceContext {
+  traceId: string;
+  spanId: string;
+  traceFlags: number;
 }
 
-function log(record: Event) {
+export function traceContext(
+  span: TraceContext | undefined = otel?.trace.getActiveSpan()?.spanContext(),
+) {
+  if (!span || !otel?.isSpanContextValid(span)) return;
+  const flags = span.traceFlags;
+  if (!Number.isInteger(flags) || flags < 0 || flags > 255) return;
+  return span;
+}
+
+function log(record: Event, span: TraceContext | undefined) {
   const { source, context, body } = record;
+  const subMillis = record.time.slice(23, -1);
   const location = source.location?.match(/^(.+):(\d+)$/);
   const fields: Record<string, Value> = {
     "mtel.body": body,
@@ -63,8 +71,8 @@ function log(record: Event) {
   if (location) fields["code.line.number"] = Number(location[2]);
   return {
     eventName: record.name,
-    ...traceFields(),
-    timeUnixNano: String(BigInt(Date.parse(record.time)) * 1000000n),
+    ...(span && { traceId: span.traceId, spanId: span.spanId, flags: span.traceFlags }),
+    timeUnixNano: String(BigInt(Date.parse(record.time)) * 1_000_000n + BigInt(subMillis)),
     attributes: attributes(fields),
   };
 }
@@ -113,7 +121,8 @@ export function exporter(source: Fields, options: OtlpOptions) {
     if (pending || !queue.length) return;
     clearTimeout(timer);
     timer = undefined;
-    pending = send(queue.splice(0, batchSize))
+    pending = reporting
+      .run(true, send, queue.splice(0, batchSize))
       .catch((error) => {
         failure ??= error;
       })
@@ -124,12 +133,12 @@ export function exporter(source: Fields, options: OtlpOptions) {
   }
 
   return {
-    emit(record: Event) {
+    emit(record: Event, span: TraceContext | undefined) {
       if (queue.length >= Math.max(2048, batchSize)) {
         failure ??= new Error("OTLP queue full");
         return;
       }
-      queue.push(log(record));
+      queue.push(log(record, span));
       if (pending) return;
       if (queue.length >= batchSize) start();
       else timer ??= setTimeout(start, intervalMs).unref();

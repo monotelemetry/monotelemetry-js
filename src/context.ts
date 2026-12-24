@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 export type Fields = Readonly<Record<string, string>>;
 
+export const reporting = new AsyncLocalStorage<boolean>();
 const active = new AsyncLocalStorage<Fields>();
 const empty = Object.freeze({});
 

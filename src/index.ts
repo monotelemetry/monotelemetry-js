@@ -1,6 +1,7 @@
 import { basename, extname } from "node:path";
-import { context, snapshot, type Fields } from "./context.js";
-import { exporter, type OtlpOptions } from "./otlp.js";
+import { adapters, type Captured } from "./adapters.js";
+import { context, reporting, snapshot, type Fields } from "./context.js";
+import { exporter, traceContext, type OtlpOptions, type TraceContext } from "./otlp.js";
 
 export { context, scope, type Fields } from "./context.js";
 export { propagation } from "./propagation.js";
@@ -45,21 +46,34 @@ function emitter(options: Options, caller?: Emit) {
   const source = snapshot(options.source);
   const output = otlp && exporter(source, otlp);
 
-  function emit(name: string, body: Body = {}): void {
-    const record: Event = {
-      time: new Date().toISOString(),
-      name,
-      source: captureLocation ? origin(source, caller ?? emit) : source,
-      context: context(),
-      body,
-    };
-    output?.emit(record);
-    if (sink) sink({ ...record, body: structuredClone(body) });
+  function send(record: Event, span: TraceContext | undefined) {
+    output?.emit(record, span);
+    if (sink) reporting.run(true, sink, { ...record, body: structuredClone(record.body) });
     else if (!output) process.stdout.write(JSON.stringify(record) + "\n");
+  }
+
+  function emit(name: string, body: Body = {}): void {
+    send(
+      {
+        time: new Date().toISOString(),
+        name,
+        source: captureLocation ? origin(source, caller ?? emit) : source,
+        context: context(),
+        body,
+      },
+      traceContext(),
+    );
   }
 
   return {
     event: emit,
+    capture({ component, span, ...record }: Captured) {
+      const trace = traceContext(span);
+      if (trace) {
+        record.context = { ...record.context, trace_id: trace.traceId, span_id: trace.spanId };
+      }
+      send({ ...record, source: { component, ...source } }, trace);
+    },
     async flush() {
       await output?.flush();
     },
@@ -67,7 +81,8 @@ function emitter(options: Options, caller?: Emit) {
 }
 
 export function createEmitter(options: Options) {
-  return emitter(options);
+  const { event, capture, flush } = emitter(options);
+  return { event, flush, ...adapters(capture, flush) };
 }
 
 let active: ReturnType<typeof emitter> | undefined;
@@ -83,3 +98,5 @@ export function event(name: string, body?: Body): void {
 export async function flush(): Promise<void> {
   await active?.flush();
 }
+
+export const { logStream, spanProcessor } = adapters((record) => active?.capture(record), flush);

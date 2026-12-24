@@ -1,9 +1,13 @@
 import { Writable } from "node:stream";
 import { context, reporting, type Fields } from "./context.js";
 import type { Body, Event } from "./index.js";
-import type { TraceContext } from "./otlp.js";
+import type { NativeLogger, TraceContext } from "./otlp.js";
 
-export type Captured = Omit<Event, "source"> & { component: string; span?: TraceContext };
+export type Captured = Omit<Event, "source"> & {
+  component: string;
+  span?: TraceContext;
+  logger?: NativeLogger;
+};
 type Time = readonly [number, number];
 type Attributes = Record<string, unknown>;
 
@@ -58,17 +62,17 @@ export function adapters(capture: (record: Captured) => void, flush: () => Promi
         const name = text(body.event) ?? text(body.eventName) ?? "log.record";
         if (text(body.event)) delete body.event;
         else if (text(body.eventName)) delete body.eventName;
-        if (body.msg !== undefined && body.message === undefined) {
-          body.message = body.msg;
-          delete body.msg;
+        if (!line && typeof chunk[Symbol.for("level")] === "string") {
+          body.level = chunk[Symbol.for("level")];
         }
         const date = new Date(time ?? Date.now());
-        const component = text(line ? body.name : body.label) ?? (line ? "pino" : "winston");
+        const logger = line ? "pino" : "winston";
         reporting.run(true, () => {
           capture({
             name,
             time: Number.isFinite(date.getTime()) ? date.toISOString() : new Date().toISOString(),
-            component,
+            logger,
+            component: text(line ? body.name : body.label) ?? logger,
             context: context(),
             body,
           });

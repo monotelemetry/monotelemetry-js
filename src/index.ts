@@ -1,7 +1,13 @@
 import { basename, extname } from "node:path";
 import { adapters, type Captured } from "./adapters.js";
 import { context, reporting, snapshot, type Fields } from "./context.js";
-import { exporter, traceContext, type OtlpOptions, type TraceContext } from "./otlp.js";
+import {
+  exporter,
+  traceContext,
+  type NativeLogger,
+  type OtlpOptions,
+  type TraceContext,
+} from "./otlp.js";
 
 export { context, scope, type Fields } from "./context.js";
 export { propagation } from "./propagation.js";
@@ -46,8 +52,8 @@ function emitter(options: Options, caller?: Emit) {
   const source = snapshot(options.source);
   const output = otlp && exporter(source, otlp);
 
-  function send(record: Event, span: TraceContext | undefined) {
-    output?.emit(record, span);
+  function send(record: Event, span: TraceContext | undefined, logger?: NativeLogger) {
+    output?.emit(record, span, logger);
     if (sink) reporting.run(true, sink, { ...record, body: structuredClone(record.body) });
     else if (!output) process.stdout.write(JSON.stringify(record) + "\n");
   }
@@ -67,12 +73,12 @@ function emitter(options: Options, caller?: Emit) {
 
   return {
     event: emit,
-    capture({ component, span, ...record }: Captured) {
+    capture({ component, span, logger, ...record }: Captured) {
       const trace = traceContext(span);
       if (trace) {
-        record.context = { ...record.context, trace_id: trace.traceId, span_id: trace.spanId };
+        record.context = { trace_id: trace.traceId, span_id: trace.spanId, ...record.context };
       }
-      send({ ...record, source: { component, ...source } }, trace);
+      send({ ...record, source: { component, ...source } }, trace, logger);
     },
     async flush() {
       await output?.flush();

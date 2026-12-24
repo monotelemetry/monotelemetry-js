@@ -58,7 +58,65 @@ export function traceContext(
   return span;
 }
 
-function log(record: Event, span: TraceContext | undefined) {
+export type NativeLogger = "pino" | "winston";
+
+const pinoLevels = new Map([
+  [10, "trace"],
+  [20, "debug"],
+  [30, "info"],
+  [40, "warn"],
+  [50, "error"],
+  [60, "fatal"],
+]);
+
+const pinoCustomSeverities = [2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15, 16, 18, 19, 20, 22, 23, 24];
+
+const severities = new Map([
+  ["trace", 1],
+  ["debug", 5],
+  ["info", 9],
+  ["warn", 13],
+  ["error", 17],
+  ["fatal", 21],
+]);
+
+const winstonLevels = new Map([
+  ["silly", 1],
+  ["input", 2],
+  ["prompt", 4],
+  ["verbose", 6],
+  ["http", 7],
+  ["data", 10],
+  ["notice", 10],
+  ["help", 11],
+  ["warning", 13],
+  ["crit", 21],
+  ["alert", 22],
+  ["emerg", 23],
+]);
+
+function logFields(logger: NativeLogger, body: Body) {
+  const message = logger === "pino" ? body.msg : body.message;
+  const { level } = body;
+  let severityText = typeof level === "string" ? level : undefined;
+  if (logger === "pino" && typeof level === "number") severityText = pinoLevels.get(level);
+  const label = severityText?.toLowerCase();
+  let severityNumber = label ? severities.get(label) : undefined;
+  if (logger === "winston" && label) {
+    severityNumber ??= winstonLevels.get(label);
+  } else if (logger === "pino" && typeof level === "number" && !severityText) {
+    const count = pinoCustomSeverities.length;
+    const index = Math.floor(((level - 10) / 60) * count);
+    severityNumber = pinoCustomSeverities[Math.max(0, Math.min(index, count - 1))];
+  }
+  return {
+    severityText,
+    severityNumber,
+    body: message === undefined ? undefined : encode(message),
+  };
+}
+
+function log(record: Event, span: TraceContext | undefined, logger?: NativeLogger) {
   const { source, context, body } = record;
   const subMillis = record.time.slice(23, -1);
   const location = source.location?.match(/^(.+):(\d+)$/);
@@ -71,6 +129,7 @@ function log(record: Event, span: TraceContext | undefined) {
   if (location) fields["code.line.number"] = Number(location[2]);
   return {
     eventName: record.name,
+    ...(logger && logFields(logger, body)),
     ...(span && { traceId: span.traceId, spanId: span.spanId, flags: span.traceFlags }),
     timeUnixNano: String(BigInt(Date.parse(record.time)) * 1_000_000n + BigInt(subMillis)),
     attributes: attributes(fields),
@@ -133,12 +192,12 @@ export function exporter(source: Fields, options: OtlpOptions) {
   }
 
   return {
-    emit(record: Event, span: TraceContext | undefined) {
+    emit(record: Event, span: TraceContext | undefined, logger?: NativeLogger) {
       if (queue.length >= Math.max(2048, batchSize)) {
         failure ??= new Error("OTLP queue full");
         return;
       }
-      queue.push(log(record, span));
+      queue.push(log(record, span, logger));
       if (pending) return;
       if (queue.length >= batchSize) start();
       else timer ??= setTimeout(start, intervalMs).unref();

@@ -290,11 +290,10 @@ export function exporter(source: Fields, options: OtlpOptions) {
         failure ??= new Error("OTLP queue full");
         return;
       }
-      const active = native?.logger && span ? otel?.trace.getActiveSpan() : undefined;
       queue.push({
         record: log(record, span, native),
         scope: native?.logger ? native.scope.name : (native?.scope ?? "monotelemetry"),
-        resource: native?.resource ?? (active as { resource?: Resource } | undefined)?.resource,
+        resource: native?.resource,
       });
       if (pending) return;
       if (queue.length >= batchSize) start();

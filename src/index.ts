@@ -36,8 +36,10 @@ type Emit = (name: string, body?: Body) => void;
 function origin(source: Fields, emit: Emit): Fields {
   const caller: { stack?: string } = {};
   Error.captureStackTrace(caller, emit);
-  const line = caller.stack?.split("\n", 2)[1];
-  const match = line?.match(/(?:at |\()([^()]+):(\d+):\d+\)?$/);
+  const stack = caller.stack;
+  if (typeof stack !== "string") return source;
+  const line = stack.split("\n", 2)[1];
+  const match = line?.match(/^\s*at (?:.*? \()?(.+):(\d+):\d+\)?$/);
   if (!match) return source;
   const file = basename(match[1]!);
   return {
@@ -59,6 +61,7 @@ function emitter(options: Options, caller?: Emit) {
   }
 
   function emit(name: string, body: Body = {}): void {
+    if (reporting.getStore()) return;
     send(
       {
         time: new Date().toISOString(),

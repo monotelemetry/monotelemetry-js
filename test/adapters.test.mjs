@@ -48,7 +48,10 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
     otlp: { endpoint },
     sink(record) {
       records.push(record);
-      if (records.length <= 2) logger.info("writing to sink");
+      if (records.length <= 2) {
+        logger.info("writing to sink");
+        mtel.event("sink.writing");
+      }
     },
   });
   const logger = pino(
@@ -523,4 +526,41 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
   assert.equal(body.links[0].droppedAttributesCount, 1);
   for (const key of ["droppedAttributesCount", "droppedEventsCount", "droppedLinksCount"])
     assert.equal(body[key], 1);
+});
+
+test("a logger keeps the emitting service when it enters another provider's span", async (t) => {
+  const { groups, logs, endpoint } = await collector(t);
+  const sdk = mtel.createEmitter({
+    source: { service: "comments", version: "2" },
+    otlp: { endpoint },
+  });
+  const logger = pino({ base: null }, sdk.logStream());
+  context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  const provider = new TracerProvider({
+    resource: resourceFromAttributes({ "service.name": "worker", "service.version": "1" }),
+  });
+  t.after(async () => {
+    await provider.shutdown();
+    context.disable();
+  });
+  logger.info("ready");
+  const ids = provider.getTracer("jobs").startActiveSpan("publish", (span) => {
+    logger.info("posting");
+    sdk.event("comment.posted");
+    span.end();
+    return span.spanContext();
+  });
+  await sdk.flush();
+  assert.equal(logs.length, 3);
+  assert.equal(logs[0].traceId, undefined);
+  for (const log of logs.slice(1)) {
+    assert.equal(log.traceId, ids.traceId);
+    assert.equal(log.spanId, ids.spanId);
+  }
+  for (const group of groups) {
+    assert.deepEqual(attributes(group.resource), {
+      "service.name": { stringValue: "comments" },
+      "service.version": { stringValue: "2" },
+    });
+  }
 });

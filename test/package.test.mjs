@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { test } from "node:test";
 
 test("packaged CommonJS and TypeScript ESM consumers emit identical comment records", (t) => {
-  const cwd = mkdtempSync(resolve(tmpdir(), "monotelemetry-node-"));
+  const cwd = mkdtempSync(resolve(tmpdir(), "monotelemetry-(node)-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const tarball = execFileSync(
     "npm",

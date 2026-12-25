@@ -29,60 +29,6 @@ export type Captured = Omit<Event, "source"> & {
   span: SpanContext | undefined;
   native: NativeRecord;
 };
-type Time = readonly [number, number];
-type Attributes = Record<string, unknown>;
-
-export interface RecordedSpan {
-  name: string;
-  kind: number;
-  startTime: Time;
-  endTime: Time;
-  spanContext(): SpanContext;
-  parentSpanContext?: SpanContext;
-  parentSpanId?: string;
-  instrumentationScope: NativeRecord["scope"];
-  resource?: NativeRecord["resource"];
-  attributes: Attributes;
-  status: { code: number; message?: string };
-  droppedAttributesCount?: number;
-  droppedEventsCount?: number;
-  droppedLinksCount?: number;
-  links: readonly {
-    context: SpanContext;
-    attributes?: Attributes;
-    droppedAttributesCount?: number;
-  }[];
-  events: readonly {
-    name: string;
-    time: Time;
-    attributes?: Attributes;
-    droppedAttributesCount?: number;
-  }[];
-}
-
-function timestamp([seconds, nanos]: Time) {
-  return new Date(seconds * 1000).toISOString().slice(0, -4) + String(nanos).padStart(9, "0") + "Z";
-}
-
-function traceDetails(context: SpanContext) {
-  const traceState = context.traceState?.serialize();
-  return {
-    trace_flags: context.traceFlags,
-    ...(traceState && { trace_state: traceState }),
-    ...(context.isRemote && { is_remote: true }),
-  };
-}
-
-function spanBody(span: RecordedSpan) {
-  const parentSpanId = span.parentSpanContext?.spanId ?? span.parentSpanId;
-  return {
-    span_name: span.name,
-    kind: ["internal", "server", "client", "producer", "consumer"][span.kind],
-    ...traceDetails(span.spanContext()),
-    ...(parentSpanId && { parent_span_id: parentSpanId }),
-    ...(span.parentSpanContext?.isRemote && { parent_span_is_remote: true }),
-  };
-}
 
 function text(value: unknown) {
   return typeof value === "string" && value.trim() ? value : undefined;
@@ -153,14 +99,14 @@ interface Emitter {
 }
 
 type WriteCallback = (error?: Error | null) => void;
-type LogEntry = { emitter: Emitter; record: Captured };
+export type Entry = { emitter: Emitter; record: Captured };
 
-class LogStream extends Writable {
+export class LogStream extends Writable {
   constructor(private readonly getEmitter: () => Emitter | undefined) {
     super({ objectMode: true });
   }
 
-  #entry(chunk: unknown): LogEntry | undefined {
+  #entry(chunk: unknown): Entry | undefined {
     if (suppressed()) return;
     const emitter = this.getEmitter();
     if (!emitter) return;
@@ -247,114 +193,8 @@ class LogStream extends Writable {
       : super.end(entry, encoding, cb);
   }
 
-  override _write(entry: LogEntry | undefined, _: BufferEncoding, done: WriteCallback) {
+  override _write(entry: Entry | undefined, _: BufferEncoding, done: WriteCallback) {
     if (entry) entry.emitter.capture(entry.record);
     done();
   }
-}
-
-export function adapters(getEmitter: () => Emitter | undefined) {
-  function logStream(): Writable {
-    return new LogStream(getEmitter);
-  }
-
-  function spanProcessor() {
-    const scopes = new WeakMap<object, LogEntry>();
-    const pending = new Set<Flush>();
-    let flushing: Promise<void> | undefined;
-
-    function flush(): Promise<void> {
-      if (flushing) return pending.size ? flushing.then(flush, flush) : flushing;
-      if (!pending.size) getEmitter()?.track(pending);
-      const batch = [...pending];
-      pending.clear();
-      flushing = Promise.allSettled(batch.map((write) => write())).then((results) => {
-        flushing = undefined;
-        const failures = results.filter((result) => result.status === "rejected");
-        if (failures.length > 1) {
-          throw new AggregateError(
-            failures.map((result) => result.reason),
-            "Emitter flush failed",
-          );
-        }
-        if (failures[0]) throw failures[0].reason;
-      });
-      return flushing;
-    }
-
-    return {
-      onStart(span: RecordedSpan) {
-        if (suppressed()) return;
-        const emitter = getEmitter();
-        if (!emitter) return;
-        const attributes = structuredClone(span.attributes) as Body;
-        scopes.set(span, {
-          emitter,
-          record: {
-            name: "span.started",
-            time: timestamp(span.startTime),
-            native: { scope: span.instrumentationScope, resource: span.resource, attributes },
-            context: context(),
-            body: { ...spanBody(span), ...(Object.keys(attributes).length && { attributes }) },
-            span: traceContext(span.spanContext()),
-          },
-        });
-      },
-      onEnd(span: RecordedSpan) {
-        const saved = scopes.get(span);
-        if (!saved) return;
-        scopes.delete(span);
-        const { record, emitter } = saved;
-        emitter.track(pending);
-        emitter.capture(record);
-        const origin = { context: record.context, span: record.span };
-        const scope = span.instrumentationScope;
-        const resource = span.resource;
-        for (const event of span.events) {
-          const attributes = (event.attributes ?? {}) as Body;
-          emitter.capture({
-            ...origin,
-            name: event.name,
-            time: timestamp(event.time),
-            native: {
-              scope,
-              resource,
-              attributes,
-              event: true,
-              droppedAttributesCount: event.droppedAttributesCount,
-            },
-            body: attributes,
-          });
-        }
-        const { droppedAttributesCount, droppedEventsCount, droppedLinksCount } = span;
-        const attributes = span.attributes as Body;
-        emitter.capture({
-          ...origin,
-          name: "span.ended",
-          time: timestamp(span.endTime),
-          native: { scope, resource, attributes, droppedAttributesCount },
-          body: {
-            ...spanBody(span),
-            status: ["unset", "ok", "error"][span.status.code],
-            ...(span.status.message && { status_message: span.status.message }),
-            attributes,
-            ...(droppedAttributesCount && { dropped_attributes_count: droppedAttributesCount }),
-            ...(droppedEventsCount && { dropped_events_count: droppedEventsCount }),
-            ...(droppedLinksCount && { dropped_links_count: droppedLinksCount }),
-            links: span.links.map(({ context, attributes, droppedAttributesCount }) => ({
-              trace_id: context.traceId,
-              span_id: context.spanId,
-              ...traceDetails(context),
-              attributes: (attributes ?? {}) as Body,
-              ...(droppedAttributesCount && { dropped_attributes_count: droppedAttributesCount }),
-            })),
-          },
-        });
-      },
-      forceFlush: flush,
-      shutdown: flush,
-    };
-  }
-
-  return { logStream, spanProcessor };
 }

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { TracerProvider } from "@opentelemetry/sdk-trace";
 import * as mtel from "@monotelemetry/node";
+import { spanProcessor } from "@monotelemetry/node/opentelemetry";
 
 test("a local emitter follows async work and restores the enclosing emitter", async (t) => {
   const records = [];
@@ -85,7 +86,7 @@ test("log streams use the active emitter and spans keep the one captured at star
   const worker = mtel.createEmitter({ source: { service: "worker" }, sink: (r) => local.push(r) });
   const audit = mtel.createEmitter({ source: { service: "audit" }, sink: (r) => other.push(r) });
   const stream = mtel.logStream();
-  const provider = new TracerProvider({ spanProcessors: [mtel.spanProcessor()] });
+  const provider = new TracerProvider({ spanProcessors: [spanProcessor()] });
   t.after(() => provider.shutdown());
   const file = mtel.scope({ file_id: "F42" });
   const span = worker.run(() =>
@@ -188,7 +189,7 @@ test("checking a name cannot feed diagnostic events back to the same emitter", (
 });
 
 test("obsolete output settings fail before recording events", () => {
-  assert.throws(() => mtel.createEmitter({ source: {}, otlp: {} }), /OtelSink/);
+  assert.throws(() => mtel.createEmitter({ source: {}, otlp: {} }), /OpenTelemetrySink/);
   assert.throws(() => mtel.createEmitter({ source: {}, captureLocation: false }), /locations/);
 });
 

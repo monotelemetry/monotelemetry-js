@@ -1,6 +1,6 @@
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
 import { BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
-import { OtelSink } from "@monotelemetry/node/otlp";
+import { OpenTelemetrySink } from "@monotelemetry/node/opentelemetry";
 
 export function collectorSink(t, endpoint, { headers, batchSize = 512 } = {}) {
   const exporter = new OTLPLogExporter({ url: endpoint + "/v1/logs", headers });
@@ -10,5 +10,5 @@ export function collectorSink(t, endpoint, { headers, batchSize = 512 } = {}) {
     scheduledDelayMillis: 60000,
   });
   t.after(() => processor.shutdown());
-  return { sink: OtelSink.fromProcessor(processor), flush: () => processor.forceFlush() };
+  return { sink: OpenTelemetrySink.fromProcessor(processor), flush: () => processor.forceFlush() };
 }

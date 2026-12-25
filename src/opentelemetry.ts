@@ -1,13 +1,17 @@
 import { isDeepStrictEqual } from "node:util";
-import { ROOT_CONTEXT, trace, type LoggerProvider } from "@opentelemetry/api";
+import { ROOT_CONTEXT, trace, type Context, type LoggerProvider } from "@opentelemetry/api";
 import { resourceFromAttributes, type Resource } from "@opentelemetry/resources";
-import {
-  LoggerProvider as SdkLoggerProvider,
-  type LogRecordProcessor,
-} from "@opentelemetry/sdk-logs";
 import type { NativeLogger } from "./adapters.js";
 import { reporting } from "./context.js";
 import type { Event, Sink, Source, Value } from "./index.js";
+
+export { spanProcessor } from "./spans.js";
+
+interface LogRecordProcessor {
+  onEmit(record: unknown, context?: Context): void;
+  forceFlush(): Promise<void>;
+  shutdown(): Promise<void>;
+}
 
 const resourceNames = new Map([
   ["service", "service.name"],
@@ -113,14 +117,16 @@ function resourceAttributes(source: Source, detected?: Resource) {
   return fields;
 }
 
-export class OtelSink implements Sink {
+export class OpenTelemetrySink implements Sink {
   constructor(
     private readonly provider: LoggerProvider,
     private readonly resource?: Resource,
   ) {}
 
   static fromProcessor(processor: LogRecordProcessor): Sink {
-    let last: OtelSink | undefined;
+    const { LoggerProvider: SdkLoggerProvider } =
+      require("@opentelemetry/sdk-logs") as typeof import("@opentelemetry/sdk-logs");
+    let last: OpenTelemetrySink | undefined;
     return {
       emit(record: Event) {
         const detected = reporting.getStore()?.native?.resource;
@@ -132,7 +138,7 @@ export class OtelSink implements Sink {
         ) {
           const resource = resourceFromAttributes(attributes, { schemaUrl: detected?.schemaUrl });
           const provider = new SdkLoggerProvider({ resource, processors: [processor] });
-          last = new OtelSink(provider, resource);
+          last = new OpenTelemetrySink(provider, resource);
         }
         last.emit(record);
       },

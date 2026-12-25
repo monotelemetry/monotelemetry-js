@@ -30,6 +30,7 @@ test("packaged CommonJS and TypeScript ESM consumers emit identical comment reco
   );
   const load = createRequire(resolve(cwd, "package.json"));
   const mtel = load("@monotelemetry/node");
+  const { spanProcessor } = load("@monotelemetry/node/opentelemetry");
   const { exports } = createRequire(import.meta.url)("../package.json");
   for (const path of Object.keys(exports)) {
     load.resolve("@monotelemetry/node" + path.slice(1));
@@ -37,7 +38,7 @@ test("packaged CommonJS and TypeScript ESM consumers emit identical comment reco
   const sdkRequire = createRequire(load.resolve("@monotelemetry/node"));
   const records = [];
   const sdk = mtel.createEmitter({ source: { service: "worker" }, sink: (r) => records.push(r) });
-  const provider = new TracerProvider({ spanProcessors: [sdk.spanProcessor()] });
+  const provider = new TracerProvider({ spanProcessors: [spanProcessor(sdk)] });
   t.after(() => provider.shutdown());
   const span = provider.getTracer("jobs").startSpan("deliver");
   span.addEvent("comment.sent");

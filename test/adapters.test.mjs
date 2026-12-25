@@ -19,6 +19,7 @@ import { TracerProvider } from "@opentelemetry/sdk-trace";
 import pino from "pino";
 import winston from "winston";
 import * as mtel from "@monotelemetry/node";
+import { spanProcessor } from "@monotelemetry/node/opentelemetry";
 
 async function collector(t) {
   const groups = [];
@@ -88,7 +89,7 @@ test("a shared span processor flushes each originating emitter across scope chan
   const output = collectorSink(t, endpoint);
   const worker = mtel.createEmitter({ source: { service: "worker" }, sink: output.sink });
   const audit = mtel.createEmitter({ source: { service: "audit" }, sink: output.sink });
-  const provider = new TracerProvider({ spanProcessors: [mtel.spanProcessor()] });
+  const provider = new TracerProvider({ spanProcessors: [spanProcessor()] });
   const tracer = provider.getTracer("files");
   const span = worker.run(() => tracer.startSpan("index"));
   audit.run(() => tracer.startSpan("check").end());
@@ -116,9 +117,9 @@ test("processors still flush the bound or active emitter when only logs were wri
     source: { service: "worker" },
     sink: output.sink,
   });
-  for (const sdk of [worker, mtel]) {
-    const provider = new TracerProvider({ spanProcessors: [sdk.spanProcessor()] });
-    const stream = sdk.logStream();
+  for (const app of [worker, undefined]) {
+    const provider = new TracerProvider({ spanProcessors: [spanProcessor(app)] });
+    const stream = (app ?? mtel).logStream();
     worker.run(() => {
       stream.cork();
       stream.write('{"msg":"first"}');
@@ -126,7 +127,7 @@ test("processors still flush the bound or active emitter when only logs were wri
       stream.write('{"msg":""}');
       stream.end('{"msg":"last"}');
     });
-    if (sdk === worker) await provider.forceFlush();
+    if (app) await provider.forceFlush();
     else await worker.run(() => provider.forceFlush());
     await output.flush();
     assert.deepEqual(
@@ -155,7 +156,7 @@ test("processor shutdown waits for a flush in progress without closing the emitt
       },
     },
   });
-  const provider = new TracerProvider({ spanProcessors: [mtel.spanProcessor()] });
+  const provider = new TracerProvider({ spanProcessors: [spanProcessor()] });
   worker.run(() => provider.getTracer("files").startSpan("index").end());
   const flushing = provider.forceFlush();
   const closing = provider.shutdown().then(() => calls.push("shutdown"));
@@ -197,7 +198,7 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
     transports: [new winston.transports.Stream({ stream: audit.logStream() })],
   });
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
-  const provider = new TracerProvider({ spanProcessors: [mtel.spanProcessor()] });
+  const provider = new TracerProvider({ spanProcessors: [spanProcessor()] });
   const tracer = provider.getTracer("moderation");
   const outgoing = channel("http.client.request.start");
   let requests = 0;
@@ -376,7 +377,7 @@ test("only captured logs export severity and message fields", async (t) => {
     transports: [new winston.transports.Stream({ stream: sdk.logStream() })],
   });
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
-  const provider = new TracerProvider({ spanProcessors: [sdk.spanProcessor()] });
+  const provider = new TracerProvider({ spanProcessors: [spanProcessor(sdk)] });
   t.after(async () => {
     await provider.shutdown();
     context.disable();
@@ -692,7 +693,7 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
   );
   const provider = new TracerProvider({
     resource,
-    spanProcessors: [sdk.spanProcessor()],
+    spanProcessors: [spanProcessor(sdk)],
     spanLimits: {
       attributeCountLimit: 6,
       eventCountLimit: 2,
@@ -864,7 +865,7 @@ test("TraceIdSink keeps the captured span's trace even before activation", async
     source: { service: "comments" },
     sink: new mtel.TraceIdSink((record) => records.push(record)),
   });
-  const provider = new TracerProvider({ spanProcessors: [app.spanProcessor()] });
+  const provider = new TracerProvider({ spanProcessors: [spanProcessor(app)] });
   const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
   const id = mtel
     .propagation()

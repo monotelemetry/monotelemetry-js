@@ -1,7 +1,7 @@
 import { collectorSink } from "./collector.mjs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-proto";
 import { BatchLogRecordProcessor, LoggerProvider } from "@opentelemetry/sdk-logs";
-import { OtelSink } from "@monotelemetry/node/otlp";
+import { OpenTelemetrySink } from "@monotelemetry/node/opentelemetry";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -192,7 +192,7 @@ test("the application owns OTLP transport, partial success and provider shutdown
   });
   const processor = new BatchLogRecordProcessor({ exporter, scheduledDelayMillis: 60000 });
   const provider = new LoggerProvider({ processors: [processor] });
-  const app = mtel.createEmitter({ source: { service: "comments" }, sink: new OtelSink(provider) });
+  const app = mtel.createEmitter({ source: { service: "comments" }, sink: new OpenTelemetrySink(provider) });
   app.event("comment.posted");
   await app.shutdown();
   assert.equal(received.length, 0);

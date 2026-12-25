@@ -21,7 +21,8 @@ interface Scope {
 export interface NativeRecord {
   logger?: NativeLogger;
   event?: boolean;
-  hasError?: boolean;
+  exception?: "error" | "err" | Body;
+  level?: string;
   scope: Scope;
   resource?: Resource;
   attributes: Body;
@@ -38,27 +39,20 @@ function text(value: unknown) {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
-function setLogField(body: Record<string, Value>, key: string, value: Value) {
-  if (Object.hasOwn(body, key)) {
-    const extra = body.extra;
-    if (extra && typeof extra === "object" && !Array.isArray(extra) && !Object.hasOwn(extra, key)) {
-      body.extra = { ...extra, [key]: body[key] };
-    } else {
-      body.extra = { ...(extra !== undefined && { extra }), [key]: body[key] };
-    }
-  }
-  body[key] = value;
-}
-
 function captureError(body: Record<string, Value>, info?: Record<PropertyKey, unknown>) {
   if (!info) {
     const err = body.err as Body | undefined;
-    if (typeof err?.type !== "string" || typeof err.message !== "string") return false;
-    const { type, ...error } = err;
-    if (error.name !== type) setLogField(error, "name", type);
-    setLogField(body, "error", error);
+    if (typeof err?.type !== "string" || typeof err.message !== "string") return;
+    const { type, ...error }: Record<string, Value> = err;
+    if (!Object.hasOwn(error, "name")) error.name = type;
+    else if (error.name !== type) error.type = type;
+    if (Object.hasOwn(body, "error")) {
+      body.err = error;
+      return "err";
+    }
+    body.error = error;
     delete body.err;
-    return true;
+    return "error";
   }
 
   const splat = info[Symbol.for("splat")];
@@ -69,7 +63,7 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
     info.message,
     ...(Array.isArray(splat) ? splat : []),
   ].find(types.isNativeError);
-  if (!error) return false;
+  if (!error) return;
   const name = error.name === "Error" ? error.constructor.name : error.name;
   const key = ["err", "error", "message"].find((key) => info[key] === error);
   const details = key && body[key];
@@ -90,8 +84,10 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
     }
   }
   if (error.stack) fields.stack = error.stack;
-  setLogField(body, "error", fields);
-  return true;
+  const field = Object.hasOwn(body, "error") ? "err" : "error";
+  if (Object.hasOwn(body, field)) return fields;
+  body[field] = fields;
+  return field;
 }
 
 export type Flush = () => Promise<void>;
@@ -152,8 +148,9 @@ export class LogStream extends Writable {
     const name = text(body.event) ?? text(body.eventName) ?? "log";
     if (body.event === name) delete body.event;
     if (body.eventName === name) delete body.eventName;
-    const level = info?.[Symbol.for("level")];
-    if (typeof level === "string") body.level = level;
+    const rawLevel = info?.[Symbol.for("level")];
+    const level = typeof rawLevel === "string" ? rawLevel : undefined;
+    if (level !== undefined && !Object.hasOwn(body, "level")) body.level = level;
     const date = new Date(time ?? Date.now());
     if (!Number.isFinite(date.getTime())) {
       body[timeKey] = time;
@@ -185,13 +182,13 @@ export class LogStream extends Writable {
         delete body.hostname;
       }
     }
-    const hasError = captureError(body, info);
+    const exception = captureError(body, info);
     return {
       emitter,
       record: {
         name,
         time: date.toISOString(),
-        native: { logger, scope, hasError, attributes: {} },
+        native: { logger, scope, level, exception, attributes: {} },
         source,
         context: context(),
         span: traceContext(),

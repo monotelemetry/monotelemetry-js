@@ -34,7 +34,8 @@ test("CommonJS can connect with the ESM ScopeDB client", async (t) => {
     res.end(JSON.stringify({ num_rows_inserted: rows.length }));
   });
   const { ScopeDBSink } = require("@monotelemetry/node/scopedb");
-  const sink = await ScopeDBSink.connect(endpoint, { apiKey: "test", table: "comments" });
+  const { Client } = await import("scopedb");
+  const sink = new ScopeDBSink(new Client(endpoint, { apiKey: "test" }), { table: "comments" });
   const app = require("@monotelemetry/node").createEmitter({ source: {}, sink });
   app.event("comment.posted");
   await app.shutdown();
@@ -53,7 +54,7 @@ test("OTel correlates spans from 1.9 instrumentation and skips database and coll
     rows.push(...batch);
     res.end(JSON.stringify({ num_rows_inserted: batch.length }));
   });
-  const sink = await ScopeDBSink.connect(endpoint);
+  const sink = new ScopeDBSink(new Client(endpoint));
   const records = [];
   const collector = createServer(async (req, res) => {
     const { resourceLogs } = JSON.parse((await buffer(req)).toString());

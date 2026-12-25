@@ -1,4 +1,4 @@
-import type { AppendStream, Client } from "scopedb";
+import type { AppendStream, AppendStreamBuilder, Client } from "scopedb";
 import {
   batchSize,
   intervalMs,
@@ -11,38 +11,25 @@ import { deliver } from "./trace.js";
 import type { Event, Sink } from "./index.js";
 
 export class ScopeDBSink implements Sink {
-  readonly #stream: AppendStream<"continue">;
+  readonly #builder: AppendStreamBuilder<"continue">;
+  #stream?: AppendStream<"continue">;
   #shutdown?: Promise<void>;
-
-  static async connect(
-    endpoint: string | URL,
-    { apiKey, ...options }: SinkOptions & { apiKey?: string } = {},
-  ) {
-    const { Client } = await import("scopedb");
-    const client = new Client(endpoint, {
-      apiKey,
-      fetch: (input, init) => deliver(() => fetch(input, init)),
-    });
-    return new ScopeDBSink(client, options);
-  }
 
   constructor(client: Client, { table = "events" }: SinkOptions = {}) {
     const [name, schema, database] = tableName(table, 3).split(".").reverse();
-    this.#stream = deliver(() =>
-      client
-        .table(name!, { database, schema })
-        .appendStream({ failurePolicy: "continue" })
-        .maxBatchRows(batchSize)
-        .flushIntervalMs(intervalMs)
-        .channelCapacity(maxQueueSize)
-        .maxBufferedBytes(maxBufferedBytes)
-        .attemptTimeoutMs(5000)
-        .build(),
-    );
+    this.#builder = client
+      .table(name!, { database, schema })
+      .appendStream({ failurePolicy: "continue" })
+      .maxBatchRows(batchSize)
+      .flushIntervalMs(intervalMs)
+      .channelCapacity(maxQueueSize)
+      .maxBufferedBytes(maxBufferedBytes)
+      .attemptTimeoutMs(5000);
   }
 
   emit(record: Event): void {
     if (!this.#shutdown) {
+      this.#stream ??= deliver(() => this.#builder.build());
       this.#stream.trySend({
         time: record.time,
         name: record.name,
@@ -54,6 +41,7 @@ export class ScopeDBSink implements Sink {
   }
 
   async #finish(action: "flush" | "shutdown") {
+    if (!this.#stream) return;
     let report;
     try {
       report = await this.#stream[action]();

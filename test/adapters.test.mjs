@@ -40,6 +40,16 @@ async function collector(t) {
   return { logs, groups, endpoint: "http://127.0.0.1:" + receiver.address().port };
 }
 
+function groupFields(attrs, group) {
+  assert.equal(Object.hasOwn(attrs, group), false);
+  const prefix = group + ".";
+  return Object.fromEntries(
+    Object.entries(attrs)
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, value]) => [key.slice(prefix.length), value]),
+  );
+}
+
 function attributes(record) {
   return Object.fromEntries(
     (record.attributes ?? record.values).map(({ key, value }) => [key, value]),
@@ -266,9 +276,8 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
   const events = Object.fromEntries(logs.map((log) => [log.eventName, log]));
   const { traceId, spanId, traceFlags } = span.spanContext();
   function fields(name, group) {
-    const values = events[name].attributes.find((item) => item.key === group).value.kvlistValue
-      .values;
-    return Object.fromEntries(values.map((item) => [item.key, Object.values(item.value)[0]]));
+    const values = groupFields(attributes(events[name]), group);
+    return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, Object.values(value)[0]]));
   }
   for (const name of ["comment.posted", "review.queued", "review.started"]) {
     assert.equal(events[name].traceId, traceId);
@@ -437,9 +446,9 @@ test("only captured logs export severity and message fields", async (t) => {
     assert.deepEqual(records[i].context, ids);
     assert.equal(log.traceId, span.traceId);
     assert.equal(log.spanId, span.spanId);
-    const values = log.attributes.find((attr) => attr.key === "context").value.kvlistValue.values;
+    const values = groupFields(attributes(log), "context");
     assert.deepEqual(
-      Object.fromEntries(values.map(({ key, value }) => [key, value.stringValue])),
+      Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value.stringValue])),
       ids,
     );
   }
@@ -475,7 +484,7 @@ test("only captured logs export severity and message fields", async (t) => {
   assert.equal(spanEvent.message.stringValue, "winston field");
   assert.equal(spanEvent.msg.stringValue, "pino field");
   const domain = attributes(plain.find((log) => log.eventName === "comment.saved"));
-  assert.equal(attributes(domain.body.kvlistValue).message.stringValue, "saved");
+  assert.equal(groupFields(domain, "body").message.stringValue, "saved");
   for (const log of plain) {
     assert.equal(log.severityNumber, undefined);
     assert.equal(log.severityText, undefined);
@@ -532,7 +541,7 @@ test("Pino and Winston keep exception details without inferring failures from lo
     assert.equal(attrs["exception.stacktrace"].stringValue, failure.stack);
     assert.equal(attrs["error.type"], undefined);
     assert.equal(attrs.other, undefined);
-    const body = attributes(attrs.body.kvlistValue);
+    const body = groupFields(attrs, "body");
     for (const key of ["err", "error", "name", "label", "stack", "message", "msg", "level"])
       assert.equal(body[key], undefined);
   }
@@ -600,19 +609,19 @@ test("captured logs share field paths before and after OTLP projection", async (
     host: hostname(),
     process_id: process.pid,
   });
-  assert.deepEqual(records[0].body.extra, { error: "field" });
+  assert.equal(records[0].body.error, "field");
   assert.equal(records[0].body.message, "metadata");
   assert.equal(records[0].body.msg, "failed");
   assert.deepEqual(records[1].body, records[2].body);
   for (const record of records.slice(0, 5)) {
     assert.equal(record.source.component, "store");
-    assert.deepEqual(record.body.error, {
+    assert.deepEqual(record.body.err ?? record.body.error, {
       name: error.name,
       message: error.message,
       stack: error.stack,
       code: "EKEY",
     });
-    for (const key of ["name", "label", "pid", "hostname", "err", "event", "eventName"])
+    for (const key of ["name", "label", "pid", "hostname", "event", "eventName"])
       assert.equal(record.body[key], undefined);
   }
   for (const record of records.slice(0, 3)) {
@@ -628,14 +637,12 @@ test("captured logs share field paths before and after OTLP projection", async (
   });
   assert.equal(fromPino.scopeLogs[0].logRecords.length, 1);
   const first = attributes(fromPino.scopeLogs[0].logRecords[0]);
-  assert.deepEqual(attributes(first.source.kvlistValue), {});
-  assert.deepEqual(attributes(attributes(first.body.kvlistValue).extra.kvlistValue), {
-    error: { stringValue: "field" },
-  });
-  assert.equal(attributes(first.body.kvlistValue).message.stringValue, "metadata");
+  assert.deepEqual(groupFields(first, "source"), {});
+  assert.equal(first["body.error"].stringValue, "field");
+  assert.equal(groupFields(first, "body").message.stringValue, "metadata");
   for (const log of logs) {
     const attrs = attributes(log);
-    const body = attributes(attrs.body.kvlistValue);
+    const body = groupFields(attrs, "body");
     if (log.body.stringValue === "data") {
       assert.equal(attrs["exception.message"], undefined);
       assert.equal(attributes(body.error.kvlistValue).message.stringValue, "meta");
@@ -644,8 +651,38 @@ test("captured logs share field paths before and after OTLP projection", async (
     assert.equal(attrs["exception.type"].stringValue, "TypeError");
     assert.equal(attrs["exception.message"].stringValue, "bad key");
     assert.equal(attrs["exception.stacktrace"].stringValue, error.stack);
-    assert.deepEqual(attributes(body.error.kvlistValue), { code: { stringValue: "EKEY" } });
+    assert.deepEqual(attributes((body.err ?? body.error).kvlistValue), { code: { stringValue: "EKEY" } });
   }
+});
+
+test("Winston metadata leaves explicit error and level fields in place", async (t) => {
+  const { logs, endpoint } = await collector(t);
+  const records = [];
+  const output = collectorSink(t, endpoint);
+  const sdk = mtel.createEmitter({
+    source: { component: "worker" },
+    sink: new mtel.MultiSink(output.sink, (event) => records.push(event)),
+  });
+  const logger = winston.createLogger({
+    format: winston.format((info) => {
+      info.level = "app";
+      return info;
+    })(),
+    transports: [new winston.transports.Stream({ stream: sdk.logStream() })],
+  });
+  t.after(() => logger.close());
+  logger.error({ message: new TypeError("bad key"), err: "local", error: false });
+  await sdk.shutdown();
+  await output.flush();
+  assert.deepEqual(records[0].body, {
+    message: "bad key", err: "local", error: false, level: "app",
+  });
+  const attrs = attributes(logs[0]);
+  assert.equal(attrs["body.err"].stringValue, "local");
+  assert.equal(attrs["body.error"].boolValue, false);
+  assert.equal(attrs["body.level"].stringValue, "app");
+  assert.equal(attrs["exception.type"].stringValue, "TypeError");
+  assert.equal(logs[0].severityText, "error");
 });
 
 test("Pino preserves process fields that disagree with the configured resource", async (t) => {
@@ -656,16 +693,18 @@ test("Pino preserves process fields that disagree with the configured resource",
     source: {
       service: "files",
       processId: 17,
+      component: "app",
       host: "configured",
       serviceNamespace: "media",
       containerName: "files-1",
     },
     sink: new mtel.MultiSink(output.sink, (event) => records.push(event)),
   });
-  pino({ base: { pid: 99, hostname: "remote" } }, sdk.logStream()).warn("slow");
+  pino({ name: "logger", base: { pid: 99, hostname: "remote" } }, sdk.logStream()).warn("slow");
   await sdk.shutdown();
   await output.flush();
   assert.equal(records[0].source.processId, 17);
+  assert.equal(records[0].source.component, "app");
   assert.equal(records[0].source.host, "configured");
   assert.equal(records[0].body.pid, 99);
   assert.equal(records[0].body.hostname, "remote");
@@ -673,8 +712,8 @@ test("Pino preserves process fields that disagree with the configured resource",
   assert.equal(attributes(groups[0].resource)["host.name"].stringValue, "configured");
   assert.equal(attributes(groups[0].resource)["service.namespace"].stringValue, "media");
   assert.equal(attributes(groups[0].resource)["container.name"].stringValue, "files-1");
-  assert.deepEqual(attributes(attributes(logs[0]).source.kvlistValue), {});
-  assert.deepEqual(attributes(attributes(logs[0]).body.kvlistValue), {
+  assert.deepEqual(groupFields(attributes(logs[0]), "source"), { component: { stringValue: "app" } });
+  assert.deepEqual(groupFields(attributes(logs[0]), "body"), {
     pid: { intValue: 99 },
     hostname: { stringValue: "remote" },
   });
@@ -702,7 +741,7 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
     resource,
     spanProcessors: [spanProcessor(sdk)],
     spanLimits: {
-      attributeCountLimit: 6,
+      attributeCountLimit: 7,
       eventCountLimit: 2,
       attributePerEventCountLimit: 4,
       linkCountLimit: 1,
@@ -732,6 +771,7 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
           "code.line.number": 12,
           "error.type": "denied",
           source: "inside",
+          "context.span_id": "span-attribute",
           success: false,
           discarded: 1,
         },
@@ -790,9 +830,7 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
   assert.equal(event["http.response.status_code"].intValue, 403);
   assert.equal(event["error.type"].stringValue, "unauthorized");
   assert.deepEqual(event.ids.arrayValue.values, [{ intValue: 1 }, { intValue: 2 }]);
-  assert.deepEqual(event.body.kvlistValue.values, [
-    { key: "body", value: { stringValue: "inside" } },
-  ]);
+  assert.deepEqual(event["body.body"], { stringValue: "inside" });
   assert.equal(records[2].body.body, "inside");
   assert.equal(event.dropped_attributes_count.intValue, 1);
   const last = attributes(logs[3]);
@@ -800,19 +838,20 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
   assert.equal(last["error.type"].stringValue, "denied");
   assert.equal(last["code.line.number"].intValue, 12);
   assert.equal(last.success.boolValue, false);
-  assert.deepEqual(attributes(last.source.kvlistValue), {
+  assert.deepEqual(groupFields(last, "source"), {
     service: { stringValue: "orders" },
     "service.name": { stringValue: "configured" },
     host: { stringValue: "fallback" },
     "process.pid": { stringValue: "42" },
   });
-  const remaining = attributes(last.body.kvlistValue);
+  const remaining = groupFields(last, "body");
   assert.deepEqual(remaining.attributes.kvlistValue.values, [
     { key: "source", value: { stringValue: "inside" } },
+    { key: "context.span_id", value: { stringValue: "span-attribute" } },
   ]);
   assert.equal(remaining.trace_flags, undefined);
   assert.equal(remaining.dropped_attributes_count.intValue, 1);
-  assert.deepEqual(attributes(last.context.kvlistValue), {
+  assert.deepEqual(groupFields(last, "context"), {
     traceId: { stringValue: "domain" },
     span_id: { stringValue: "custom" },
   });

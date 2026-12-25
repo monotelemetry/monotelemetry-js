@@ -86,8 +86,8 @@ function emitter(options: Options): Emitter {
       }
       const origin: Record<string, Value> = {
         component: native.scope.name,
-        ...source,
         ...record.source,
+        ...source,
       };
       const file = native.attributes["code.file.path"];
       const line = native.attributes["code.line.number"];
@@ -96,9 +96,10 @@ function emitter(options: Options): Emitter {
         file &&
         typeof line === "number" &&
         Number.isSafeInteger(line) &&
-        line > 0
+        line > 0 &&
+        !Object.hasOwn(origin, "location")
       ) {
-        origin.location ??= `${file}:${line}`;
+        origin.location = `${file}:${line}`;
       }
       send(
         {

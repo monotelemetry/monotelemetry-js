@@ -8,6 +8,16 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import * as mtel from "@monotelemetry/node";
 
+function groupFields(attrs, group) {
+  assert.equal(Object.hasOwn(attrs, group), false);
+  const prefix = group + ".";
+  return Object.fromEntries(
+    Object.entries(attrs)
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, value]) => [key.slice(prefix.length), value]),
+  );
+}
+
 function fields(items) {
   return Object.fromEntries(items.map(({ key, value }) => [key, value]));
 }
@@ -62,15 +72,14 @@ test("An application-owned OTel processor preserves field types and batches", as
   assert.match(log.timeUnixNano, /^\d{19}$/);
   assert.match(log.observedTimeUnixNano, /^\d{19}$/);
   const attrs = fields(log.attributes);
-  const body = fields(attrs.body.kvlistValue.values);
-  const origin = fields(attrs.source.kvlistValue.values);
-  const context = fields(attrs.context.kvlistValue.values);
+  const body = groupFields(attrs, "body");
+  const origin = groupFields(attrs, "source");
+  const context = groupFields(attrs, "context");
   assert.deepEqual(Object.keys(attrs).sort(), [
-    "body",
-    "code.file.path",
-    "code.line.number",
-    "context",
-    "source",
+    "body.body", "body.ids", "body.mentions", "body.missing", "body.service",
+    "code.file.path", "code.line.number",
+    "context.comment_id", "context.service", "context.user_id",
+    "source.component", "source.region",
   ]);
   assert.deepEqual(body.service, { stringValue: "details" });
   assert.deepEqual(Object.keys(origin).sort(), ["component", "region"]);
@@ -110,7 +119,7 @@ test("An application-owned OTel processor preserves field types and batches", as
   assert.deepEqual(fields(scoped.resource.attributes), {
     "service.name": { stringValue: "app" },
     "service.instance.id": { stringValue: "A" },
-    "deployment.environment.name": { stringValue: "production" },
+    "deployment.environment.name": { stringValue: "prod" },
     "cloud.availability_zone": { stringValue: "zone-1" },
     "host.name": { stringValue: "worker" },
     "process.pid": { intValue: 531 },
@@ -120,7 +129,7 @@ test("An application-owned OTel processor preserves field types and batches", as
     "k8s.container.name": { stringValue: "app-node" },
     "service.namespace": { stringValue: "business" },
   });
-  const localFields = fields(attrs2.source.kvlistValue.values);
+  const localFields = groupFields(attrs2, "source");
   assert.deepEqual(Object.keys(localFields).sort(), [
     "component",
     "error.type",
@@ -169,7 +178,7 @@ test("An application-owned OTel processor preserves field types and batches", as
     const invalid = fields(item.scopeLogs[0].logRecords[0].attributes);
     assert.equal(invalid["code.file.path"], undefined);
     assert.equal(invalid["code.line.number"], undefined);
-    assert.equal(fields(invalid.source.kvlistValue.values).location.stringValue, location);
+    assert.equal(groupFields(invalid, "source").location.stringValue, location);
     assert.equal(fields(item.resource.attributes)["process.pid"], undefined);
   }
 });
@@ -215,9 +224,9 @@ test("API requests and audit records share scoped IDs but use independent export
         .stringValue;
       for (const record of scopeLogs[0].logRecords) {
         const attrs = fields(record.attributes);
-        const body = fields(attrs.body.kvlistValue.values);
-        const context = fields(attrs.context.kvlistValue.values);
-        const origin = fields(attrs.source.kvlistValue.values);
+        const body = groupFields(attrs, "body");
+        const context = groupFields(attrs, "context");
+        const origin = groupFields(attrs, "source");
         received.push({
           service,
           name,

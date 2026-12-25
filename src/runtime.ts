@@ -13,6 +13,7 @@ interface Bindings {
 export interface Origin {
   span?: SpanContext;
   native?: NativeRecord;
+  trackWrite?: (write: Promise<unknown>) => void;
 }
 
 export type Emit = (name: string, body?: Body) => void;

@@ -1,3 +1,4 @@
+import { types } from "node:util";
 import { remoteTrace } from "./context.js";
 import type { Event } from "./index.js";
 import { runtime } from "./runtime.js";
@@ -6,6 +7,8 @@ import { reporting, traceContext } from "./trace.js";
 export interface Sink {
   enabled?(name: string): boolean;
   emit(record: Event): void;
+  flush?(): void | Promise<void>;
+  shutdown?(): void | Promise<void>;
 }
 
 export type Output = Sink | ((record: Event) => void);
@@ -15,8 +18,8 @@ function enabled(sink: Output, name: string): boolean {
 }
 
 export function write(sink: Output, record: Event): void {
-  if (typeof sink === "function") sink(structuredClone(record));
-  else sink.emit(record);
+  const result: unknown = typeof sink === "function" ? sink(structuredClone(record)) : sink.emit(record);
+  if (types.isPromise(result)) reporting.getStore()?.trackWrite?.(result);
 }
 
 abstract class Wrapper implements Sink {
@@ -40,7 +43,11 @@ export class MultiSink implements Sink {
   }
 
   enabled(name: string): boolean {
-    return this.sinks.some((sink) => enabled(sink, name));
+    try {
+      return this.sinks.some((sink) => enabled(sink, name));
+    } catch {
+      return true;
+    }
   }
 
   emit(record: Event): void {
@@ -48,8 +55,7 @@ export class MultiSink implements Sink {
     for (const sink of this.sinks) {
       try {
         if (!enabled(sink, record.name)) continue;
-        if (typeof sink === "function") sink(structuredClone(record));
-        else sink.emit(structuredClone(record));
+        write(sink, typeof sink === "function" ? record : structuredClone(record));
       } catch (error) {
         errors.push(error);
       }
@@ -111,10 +117,8 @@ export async function finish(sink: Output, action: "flush" | "shutdown"): Promis
   visit(sink);
   const results = await Promise.allSettled(
     [...outputs].map(async (output) => {
-      if (action === "flush" && "flush" in output && typeof output.flush === "function")
-        await output.flush();
-      if (action === "shutdown" && "shutdown" in output && typeof output.shutdown === "function")
-        await output.shutdown();
+      if (action === "shutdown" && output.shutdown) await output.shutdown();
+      else await output.flush?.();
     }),
   );
   const errors = results.filter((r) => r.status === "rejected").map((r) => r.reason);

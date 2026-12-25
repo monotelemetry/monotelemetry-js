@@ -114,7 +114,7 @@ test("log streams use the active emitter and spans keep the one captured at star
   );
 });
 
-test("filters run at the right stage and fan-out isolates each branch", () => {
+test("filters run at the right stage and fan-out isolates each branch", async () => {
   const received = [];
   const keep = (name) => name === "comment.posted";
   const selected = new mtel.FilterSink(
@@ -145,14 +145,19 @@ test("filters run at the right stage and fan-out isolates each branch", () => {
         throw new Error("body evaluated");
       },
     });
-    assert.throws(() => app.event("comment.posted", { mentions: 0 }), /failed/);
-    assert.throws(() => app.event("comment.posted", { mentions: 1 }), /failed/);
+    app.event("comment.posted", { mentions: 0 });
+    app.event("comment.posted", { mentions: 1 });
     app.event("notification.sent");
   });
   assert.deepEqual(received, ["comment.posted", "notification.sent"]);
+  await assert.rejects(
+    app.flush(),
+    (error) => /failures: 2/.test(error.message) && error.cause.message === "failed",
+  );
+  await app.shutdown();
 });
 
-test("all nested wrappers reject names before the caller location is captured", () => {
+test("all nested wrappers reject names before the caller location is captured", async () => {
   const sink = new mtel.TraceIdSink(
     new mtel.FilterSink(
       new mtel.NameFilterSink(
@@ -169,6 +174,7 @@ test("all nested wrappers reject names before the caller location is captured", 
       throw new Error("stack inspected");
     };
     app.event("ignored");
+    await app.flush();
   } finally {
     Error.captureStackTrace = original;
   }
@@ -197,4 +203,64 @@ test("only string values can be bound to a scope", () => {
   for (const invalid of [null, 42, false, [], { key: 42 }, { key: false }]) {
     assert.throws(() => mtel.scope(invalid), TypeError);
   }
+});
+
+test("a broken name filter leaves native events, logs and spans available to other sinks", async () => {
+  const seen = [];
+  const app = mtel.createEmitter({
+    source: { service: "comments" },
+    sink: new mtel.MultiSink(
+      new mtel.NameFilterSink(
+        () => {},
+        () => { throw new Error("invalid filter"); },
+      ),
+      (record) => seen.push(record.name),
+    ),
+  });
+  const processor = spanProcessor(app);
+  const provider = new TracerProvider({ spanProcessors: [processor] });
+  app.run(() => mtel.event("comment.posted"));
+  app.logStream().end('{"msg":"posted"}');
+  const span = provider.getTracer("comments").startSpan("index");
+  span.addEvent("indexed");
+  span.end();
+  assert.deepEqual(seen, ["comment.posted", "log", "span.started", "indexed", "span.ended"]);
+  await assert.rejects(processor.forceFlush(), /failures: 5/);
+  await provider.shutdown();
+  await app.shutdown();
+});
+
+test("shutdown waits for rejected writes and reports lifecycle failures separately", async () => {
+  const calls = [];
+  const app = mtel.createEmitter({
+    source: {},
+    sink: new mtel.MultiSink(
+      new mtel.FilterSink(
+        async () => {
+          await setImmediate();
+          calls.push("write");
+          throw new Error("unavailable");
+        },
+        () => true,
+      ),
+      {
+        emit() { calls.push("sibling"); },
+        flush() { calls.push("flush"); },
+      },
+      {
+        emit() {},
+        async shutdown() {
+          calls.push("shutdown");
+          throw new Error("close failed");
+        },
+      },
+    ),
+  });
+  app.event("file.uploaded");
+  await assert.rejects(app.shutdown(), (error) =>
+    error instanceof AggregateError &&
+    error.errors[0].cause.message === "unavailable" &&
+    error.errors[1].message === "close failed"
+  );
+  assert.deepEqual(calls, ["sibling", "write", "flush", "shutdown"]);
 });

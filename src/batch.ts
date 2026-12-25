@@ -1,4 +1,4 @@
-import { deliver } from "./context.js";
+import { deliver } from "./trace.js";
 import type { Event, Sink } from "./index.js";
 
 export const maxBufferedBytes = 8 * 1024 * 1024;

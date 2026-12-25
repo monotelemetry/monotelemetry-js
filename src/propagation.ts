@@ -1,16 +1,33 @@
 import type { IncomingHttpHeaders } from "node:http";
 import { unescape } from "node:querystring";
 import { toUSVString } from "node:util";
-import { bind, context, remoteTrace, type Fields, type Remote } from "./context.js";
-import { traceContext } from "./trace.js";
+import { bind, context, metadata, remoteTrace, type Fields } from "./context.js";
+import { traceContext, type Remote } from "./trace.js";
 
 type Carrier = Headers | IncomingHttpHeaders;
 type Initial = ConstructorParameters<typeof Headers>[0];
 const token = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const reserved = new Set(["traceId", "spanId", "traceFlags", "trace_id", "span_id", "trace_flags"]);
 
+const invalidValue = /[^\x21-\x7e]|["\\,;]|%(?![a-f0-9]{2})/i;
+
 function validKey(key: string) {
   return token.test(key) && !reserved.has(key) && !/^(traceparent|tracestate)$/i.test(key);
+}
+
+function properties(parts: string[]) {
+  let suffix = "";
+  for (const part of parts) {
+    const equal = part.indexOf("=");
+    const key = (equal < 0 ? part : part.slice(0, equal)).replace(/^[ \t]+|[ \t]+$/g, "");
+    if (!token.test(key)) return;
+    suffix += ";" + key;
+    if (equal < 0) continue;
+    const value = part.slice(equal + 1).replace(/^[ \t]+|[ \t]+$/g, "");
+    if (invalidValue.test(value)) return;
+    suffix += "=" + value;
+  }
+  return suffix;
 }
 
 function header(headers: Carrier, key: string) {
@@ -74,7 +91,7 @@ export function propagation(options: PropagationOptions = {}) {
   }
   const trace = options.traceContext ?? true;
 
-  function extract(headers: Carrier): Fields {
+  function decode(headers: Carrier, annotations?: Map<string, string>): Fields {
     const raw = header(headers, "baggage");
     if (!raw || Buffer.byteLength(raw) > 8192) return {};
     const entries = new Map<string, string>();
@@ -82,16 +99,24 @@ export function propagation(options: PropagationOptions = {}) {
     const items = raw.split(",", 65);
     if (items.length > 64) return {};
     for (const item of items) {
-      const pair = item.split(";", 1)[0]!;
+      const [pair = "", ...parts] = item.split(";");
       const index = pair.indexOf("=");
       if (index < 1) continue;
-      const key = pair.slice(0, index).trim();
+      const key = pair.slice(0, index).replace(/^[ \t]+|[ \t]+$/g, "");
       if (!validKey(key) || Object.hasOwn(local, key)) continue;
-      const value = pair.slice(index + 1).trim();
-      if (/%(?![0-9a-f]{2})/i.test(value)) continue;
+      const value = pair.slice(index + 1).replace(/^[ \t]+|[ \t]+$/g, "");
+      if (invalidValue.test(value)) continue;
+      const suffix = properties(parts);
+      if (suffix === undefined) continue;
       entries.set(key, unescape(value));
+      if (suffix) annotations?.set(key, suffix);
+      else annotations?.delete(key);
     }
     return Object.fromEntries(entries);
+  }
+
+  function extract(headers: Carrier): Fields {
+    return decode(headers);
   }
 
   function baggage(previous?: string | null): string | undefined {
@@ -100,6 +125,7 @@ export function propagation(options: PropagationOptions = {}) {
     const members = previous ? previous.split(",") : [];
     const names = new Set(members.map((item) => item.split("=", 1)[0]!.trim()));
     const values = context();
+    const annotations = metadata();
     const outgoing = previous ? [previous] : [];
     let count = members.length;
     for (const key of Object.keys(values).sort()) {
@@ -107,7 +133,8 @@ export function propagation(options: PropagationOptions = {}) {
       if (!validKey(key) || names.has(key) || !Object.hasOwn(values, key)) continue;
       const value = values[key]!;
       if (key.length + value.length + 1 > 8192 - bytes) continue;
-      const member = key + "=" + encodeURIComponent(toUSVString(value));
+      const member =
+        key + "=" + encodeURIComponent(toUSVString(value)) + (annotations?.get(key) ?? "");
       const size = member.length + (count ? 2 : 0);
       if (bytes + size > 8192) continue;
       outgoing.push(member);
@@ -136,7 +163,9 @@ export function propagation(options: PropagationOptions = {}) {
   }
 
   function receive(headers: Carrier) {
-    return bind(extract(headers), trace ? remoteFrom(headers) : undefined);
+    const annotations = new Map<string, string>();
+    const fields = decode(headers, annotations);
+    return bind(fields, trace ? remoteFrom(headers) : undefined, annotations);
   }
 
   return {

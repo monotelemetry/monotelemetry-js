@@ -1,12 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { basename, extname } from "node:path";
 import type { Writable } from "node:stream";
-import type { SpanContext } from "@opentelemetry/api";
 import { LogStream, type Captured, type Flush, type NativeRecord } from "./adapters.js";
-import { context, deliver, reporting } from "./context.js";
+import { context } from "./context.js";
 import type { Body, Event, Options, Source, Value } from "./index.js";
 import { finish, write } from "./sinks.js";
-import { traceContext } from "./trace.js";
+import { deliver, reporting, traceContext, withSpan, type SpanContext } from "./trace.js";
 
 type Emit = (name: string, body?: Body) => void;
 
@@ -85,7 +84,7 @@ function emitter(options: Options) {
     capture({ span: trace, native, ...record }: Captured) {
       if (!accepts(record.name)) return;
       if (trace) {
-        record.context = { trace_id: trace.traceId, span_id: trace.spanId, ...record.context };
+        record.context = withSpan(record.context, trace);
       }
       const origin: Record<string, Value> = {
         component: native.scope.name,

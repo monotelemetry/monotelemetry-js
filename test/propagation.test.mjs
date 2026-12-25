@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import * as mtel from "@monotelemetry/node";
@@ -107,4 +108,48 @@ test("disabling trace context leaves baggage intact and rejects key lists", () =
     .run(() => {
       assert.deepEqual(Object.fromEntries(wire.inject()), { baggage: "a=1, b=2" });
     });
+});
+
+test("baggage properties follow inherited fields only", async () => {
+  const p = mtel.propagation({ traceContext: false });
+  const baggage = "post_id=P42;origin=edge;flag;tag=a%3Bb;tag=,user_id=U7;vendor=a=b";
+  const fields = { post_id: "P42", user_id: "U7" };
+  const rows = [];
+  const app = mtel.createEmitter({ source: { service: "comments" }, sink: (row) => rows.push(row) });
+  assert.deepEqual(p.extract({ baggage }), fields);
+  await p.receive({ baggage }).run(async () => {
+    assert.deepEqual(mtel.context(), fields);
+    app.event("comment.posted");
+    assert.deepEqual(rows[0].context, fields);
+    await Promise.all(
+      ["P42", "P43"].map((post_id) =>
+        mtel.scope({ post_id }).run(async () => {
+          await setImmediate();
+          assert.equal(p.baggage(), "post_id=" + post_id + ", user_id=U7;vendor=a=b");
+        }),
+      ),
+    );
+    p.receive({ baggage: "post_id=P9;other,extra=1;flag" }).run(() => {
+      assert.equal(p.baggage(), "extra=1;flag, " + baggage.replace(",", ", "));
+    });
+    assert.equal(p.baggage("post_id=explicit;manual"), "post_id=explicit;manual, user_id=U7;vendor=a=b");
+    assert.equal(p.baggage(), baggage.replace(",", ", "));
+  });
+  assert.equal(p.baggage(), undefined);
+  const require = createRequire(import.meta.url);
+  assert.equal(require.cache[require.resolve("@opentelemetry/core")], undefined);
+});
+
+test("baggage property validation and budget", () => {
+  const p = mtel.propagation();
+  const raw = "a=1;old,b=2; flag ; k = v ,c=3;bad name,d=4;q=%ZZ,e=5;x=bad\nvalue";
+  p.receive({ baggage: [raw, "a=2,b=3;"] }).run(() => {
+    assert.equal(p.baggage(), "a=2, b=2;flag;k=v");
+  });
+  const baggage = "a=1;v=" + "x".repeat(8192 - 6);
+  p.receive({ baggage }).run(() => {
+    assert.equal(p.baggage(), baggage);
+    assert.equal(p.baggage("b=2"), "b=2");
+  });
+  assert.deepEqual(p.extract({ baggage: baggage + "x" }), {});
 });

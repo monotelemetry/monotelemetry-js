@@ -7,7 +7,7 @@ import {
   tableName,
   type SinkOptions,
 } from "./batch.js";
-import { deliver } from "./context.js";
+import { deliver } from "./trace.js";
 import type { Event, Sink } from "./index.js";
 
 export class ScopeDBSink implements Sink {

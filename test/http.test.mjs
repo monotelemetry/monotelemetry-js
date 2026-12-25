@@ -92,12 +92,14 @@ test("an HTTP relay forwards new keys and preserves local and explicit fields", 
   const response = await fetch(origin + "/publish", {
     headers: {
       baggage: [
-        "user_id=external,tenant=T1,post_id=P42;flag,note=%XX",
+        "user_id=external;remote,tenant=T1;origin=edge;flag,post_id=P42;flag,note=%XX",
         ...reserved.map((key) => key + "=ignored"),
       ].join(","),
     },
   });
   assert.match(baggage[0], /user_id=local/);
+  assert.match(baggage[0], /tenant=T1;origin=edge;flag/);
+  assert(!baggage[0].includes(";remote"));
   for (const key of reserved) assert(!baggage[0].includes(key + "="));
   assert.deepEqual(await response.json(), {
     comment_id: "C9",

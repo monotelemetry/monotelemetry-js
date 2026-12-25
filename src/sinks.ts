@@ -1,6 +1,6 @@
-import { remoteTrace, reporting } from "./context.js";
+import { remoteTrace } from "./context.js";
 import type { Event } from "./index.js";
-import { traceContext } from "./trace.js";
+import { reporting, traceContext } from "./trace.js";
 
 export interface Sink {
   enabled?(name: string): boolean;

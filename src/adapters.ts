@@ -1,9 +1,9 @@
 import { Writable } from "node:stream";
 import type { SpanContext } from "@opentelemetry/api";
-import { context, suppressed } from "./context.js";
+import { context } from "./context.js";
 import type { Body, Event, Source, Value } from "./index.js";
 import type { Resource } from "@opentelemetry/resources";
-import { traceContext } from "./trace.js";
+import { suppressed, traceContext } from "./trace.js";
 
 export type NativeLogger = "pino" | "winston";
 

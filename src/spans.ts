@@ -1,9 +1,9 @@
 import type { SpanContext } from "@opentelemetry/api";
 import type { Entry, Flush, NativeRecord } from "./adapters.js";
-import { context, suppressed } from "./context.js";
+import { context } from "./context.js";
 import { current, type createEmitter } from "./emitter.js";
 import type { Body } from "./index.js";
-import { traceContext } from "./trace.js";
+import { suppressed, traceContext } from "./trace.js";
 
 type Time = readonly [number, number];
 type Attributes = Record<string, unknown>;

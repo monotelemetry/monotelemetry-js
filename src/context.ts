@@ -1,32 +1,23 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { SpanContext } from "@opentelemetry/api";
-import { isTracingSuppressed, suppressTracing } from "@opentelemetry/core";
-import { context as otel } from "otel-api-1-9";
-import type { NativeRecord } from "./adapters.js";
+import type { Remote } from "./trace.js";
 
 export type Fields = Readonly<Record<string, string>>;
 
-interface Origin {
-  span?: SpanContext;
-  native?: NativeRecord;
+interface Bindings {
+  fields: Fields;
+  metadata?: ReadonlyMap<string, string>;
+  remote?: Remote;
 }
 
-export const reporting = new AsyncLocalStorage<Origin>();
-
-export function suppressed(): boolean {
-  return !!reporting.getStore() || isTracingSuppressed(otel.active());
-}
-
-export type Remote = { parent: string; state?: string };
-const active = new AsyncLocalStorage<{ fields: Fields; remote?: Remote }>();
+const active = new AsyncLocalStorage<Bindings>();
 const empty = Object.freeze({});
-
-export function deliver<T>(write: () => T, origin: Origin = {}): T {
-  return otel.with(suppressTracing(otel.active()), () => reporting.run(origin, write));
-}
 
 export function context(): Fields {
   return active.getStore()?.fields ?? empty;
+}
+
+export function metadata() {
+  return active.getStore()?.metadata;
 }
 
 export function remoteTrace() {
@@ -37,7 +28,7 @@ export function scope(fields: Fields) {
   return bind(fields, remoteTrace());
 }
 
-export function bind(fields: Fields, remote?: Remote) {
+export function bind(fields: Fields, remote?: Remote, incoming?: ReadonlyMap<string, string>) {
   if (!fields || typeof fields !== "object" || Array.isArray(fields)) {
     throw new TypeError("Expected an object with string context values");
   }
@@ -45,7 +36,16 @@ export function bind(fields: Fields, remote?: Remote) {
   for (const value of Object.values(copy)) {
     if (typeof value !== "string") throw new TypeError("Context values must be strings");
   }
-  const values = { fields: Object.freeze(copy), remote };
+  const inherited = metadata();
+  let annotations: Map<string, string> | undefined;
+  if (inherited?.size || incoming?.size) {
+    annotations = new Map(inherited);
+    for (const key of Object.keys(fields)) annotations.delete(key);
+    if (incoming) {
+      for (const [key, value] of incoming) annotations.set(key, value);
+    }
+  }
+  const values = { fields: Object.freeze(copy), metadata: annotations, remote };
   return {
     run<T>(work: () => T): T {
       return active.run(values, work);

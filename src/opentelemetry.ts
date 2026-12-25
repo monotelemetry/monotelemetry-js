@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { ROOT_CONTEXT, trace, type Context, type LoggerProvider } from "@opentelemetry/api";
 import { resourceFromAttributes, type Resource } from "@opentelemetry/resources";
 import type { NativeLogger } from "./adapters.js";
-import { reporting } from "./context.js";
+import { reporting } from "./trace.js";
 import type { Event, Sink, Source, Value } from "./index.js";
 
 export { spanProcessor } from "./spans.js";

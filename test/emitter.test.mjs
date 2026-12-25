@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { TracerProvider } from "@opentelemetry/sdk-trace";
-import * as mtel from "monotelemetry";
+import * as mtel from "@monotelemetry/node";
 
 test("a local emitter follows async work and restores the enclosing emitter", async (t) => {
   const records = [];
@@ -20,9 +20,10 @@ test("a local emitter follows async work and restores the enclosing emitter", as
   t.after(() => mtel.shutdown());
   await mtel.scope({ file_id: "F42" }).run(async () => {
     await worker.run(async () => {
-      assert.equal(mtel.propagation(["file_id", "emitter"]).baggage(), "file_id=F42");
+      assert.equal(mtel.propagation().baggage(), "file_id=F42");
       mtel.event("start");
       mtel.init(options("default"));
+      assert.throws(() => mtel.init(options("another")), /already initialized/);
       audit.event("explicit");
       await assert.rejects(
         audit.run(async () => {
@@ -103,5 +104,96 @@ test("log streams use the active emitter and spans keep the one captured at star
     ["log", "span.started", "indexed", "span.ended"],
   );
   assert.ok(local.every((r) => r.context.file_id === "F42"));
-  assert.deepEqual(other.map((r) => r.name), ["log"]);
+  for (const record of [...local, ...other]) {
+    assert.deepEqual(Object.keys(record), ["time", "name", "body", "source", "context"]);
+  }
+  assert.deepEqual(
+    other.map((r) => r.name),
+    ["log"],
+  );
+});
+
+test("filters run at the right stage and fan-out isolates each branch", () => {
+  const received = [];
+  const keep = (name) => name === "comment.posted";
+  const selected = new mtel.FilterSink(
+    (row) => received.push(row.name),
+    (row) =>
+      row.source.service === "comments" && row.context.user_id === "U7" && row.body.mentions === 1,
+  );
+  const app = mtel.createEmitter({
+    source: { service: "comments" },
+    sink: new mtel.MultiSink(
+      new mtel.TraceIdSink(
+        new mtel.NameFilterSink((row) => {
+          row.context.user_id = "other";
+          row.body.mentions = 0;
+          throw new Error("failed");
+        }, keep),
+      ),
+      new mtel.NameFilterSink(selected, keep),
+      new mtel.NameFilterSink(
+        (row) => received.push(row.name),
+        (name) => name === "notification.sent",
+      ),
+    ),
+  });
+  mtel.scope({ user_id: "U7" }).run(() => {
+    app.event("ignored", {
+      get check() {
+        throw new Error("body evaluated");
+      },
+    });
+    assert.throws(() => app.event("comment.posted", { mentions: 0 }), /failed/);
+    assert.throws(() => app.event("comment.posted", { mentions: 1 }), /failed/);
+    app.event("notification.sent");
+  });
+  assert.deepEqual(received, ["comment.posted", "notification.sent"]);
+});
+
+test("all nested wrappers reject names before the caller location is captured", () => {
+  const sink = new mtel.TraceIdSink(
+    new mtel.FilterSink(
+      new mtel.NameFilterSink(
+        () => assert.fail(),
+        () => false,
+      ),
+      () => assert.fail(),
+    ),
+  );
+  const app = mtel.createEmitter({ source: {}, sink });
+  const original = Error.captureStackTrace;
+  try {
+    Error.captureStackTrace = () => {
+      throw new Error("stack inspected");
+    };
+    app.event("ignored");
+  } finally {
+    Error.captureStackTrace = original;
+  }
+});
+
+test("checking a name cannot feed diagnostic events back to the same emitter", () => {
+  const received = [];
+  const sink = new mtel.NameFilterSink(
+    (row) => received.push(row.name),
+    (name) => {
+      if (name !== "debug") app.event("debug");
+      return true;
+    },
+  );
+  const app = mtel.createEmitter({ source: {}, sink });
+  app.event("task.started");
+  assert.deepEqual(received, ["task.started"]);
+});
+
+test("obsolete output settings fail before recording events", () => {
+  assert.throws(() => mtel.createEmitter({ source: {}, otlp: {} }), /OtelSink/);
+  assert.throws(() => mtel.createEmitter({ source: {}, captureLocation: false }), /locations/);
+});
+
+test("only string values can be bound to a scope", () => {
+  for (const invalid of [null, 42, false, [], { key: 42 }, { key: false }]) {
+    assert.throws(() => mtel.scope(invalid), TypeError);
+  }
 });

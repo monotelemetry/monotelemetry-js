@@ -20,7 +20,7 @@ test("packaged CommonJS and TypeScript ESM consumers emit identical comment reco
     [
       "install",
       "--ignore-scripts",
-      "--offline",
+      "--prefer-offline",
       "--no-audit",
       "--no-fund",
       "--no-package-lock",
@@ -28,7 +28,13 @@ test("packaged CommonJS and TypeScript ESM consumers emit identical comment reco
     ],
     { cwd },
   );
-  const mtel = createRequire(resolve(cwd, "package.json"))("monotelemetry");
+  const load = createRequire(resolve(cwd, "package.json"));
+  const mtel = load("@monotelemetry/node");
+  const { exports } = createRequire(import.meta.url)("../package.json");
+  for (const path of Object.keys(exports)) {
+    load.resolve("@monotelemetry/node" + path.slice(1));
+  }
+  const sdkRequire = createRequire(load.resolve("@monotelemetry/node"));
   const records = [];
   const sdk = mtel.createEmitter({ source: { service: "worker" }, sink: (r) => records.push(r) });
   const provider = new TracerProvider({ spanProcessors: [sdk.spanProcessor()] });
@@ -38,8 +44,17 @@ test("packaged CommonJS and TypeScript ESM consumers emit identical comment reco
   span.end();
   assert.equal(records.length, 3);
   for (const record of records) {
-    assert.equal(record.context.traceId, span.spanContext().traceId);
-    assert.equal(record.context.spanId, span.spanContext().spanId);
+    assert.equal(record.context.trace_id, span.spanContext().traceId);
+    assert.equal(record.context.span_id, span.spanContext().spanId);
+  }
+
+  for (const name of [
+    "sdk-logs",
+    "otlp-exporter-base",
+    "otlp-transformer",
+    "exporter-logs-otlp-proto",
+  ]) {
+    assert.throws(() => sdkRequire.resolve("@opentelemetry/" + name), { code: "MODULE_NOT_FOUND" });
   }
 
   cpSync("test/fixtures", cwd, { recursive: true });

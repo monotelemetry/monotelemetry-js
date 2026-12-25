@@ -1,23 +1,23 @@
+import { collectorSink } from "./collector.mjs";
+import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-proto";
+import { BatchLogRecordProcessor, LoggerProvider } from "@opentelemetry/sdk-logs";
+import { OtelSink } from "@monotelemetry/node/otlp";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import * as mtel from "monotelemetry";
+import * as mtel from "@monotelemetry/node";
 
 function fields(items) {
   return Object.fromEntries(items.map(({ key, value }) => [key, value]));
 }
 
-test("OTLP/HTTP exports batches, preserves value types and reports rejected records", async (t) => {
+test("An application-owned OTel processor preserves field types and batches", async (t) => {
   const requests = [];
   const server = createServer(async (req, res) => {
     let text = "";
     for await (const chunk of req) text += chunk;
     requests.push({ headers: req.headers, path: req.url, ...JSON.parse(text).resourceLogs[0] });
-    if (req.url === "/error") return res.writeHead(503).end();
-    if (req.url === "/partial")
-      return res.end(JSON.stringify({ partialSuccess: { rejectedLogRecords: "1" } }));
-    if (req.url === "/redirect") return res.writeHead(307, { location: "/leaked" }).end();
     res.end("{}");
   });
   server.listen(0, "127.0.0.1");
@@ -25,10 +25,11 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
   await once(server, "listening");
   const base = "http://127.0.0.1:" + server.address().port;
   const source = { service: "comments", version: "1.0", region: "west", "cloud.region": "east" };
-  mtel.init({ source, otlp: { endpoint: base, headers: { "x-tenant": "example" }, batchSize: 2 } });
+  const output = collectorSink(t, base, { headers: { "x-tenant": "example" }, batchSize: 2 });
+  const app = mtel.createEmitter({ source, sink: output.sink });
   const ids = ["U2", "U5"];
   mtel.scope({ user_id: "U7", comment_id: "C9", service: "upstream" }).run(() => {
-    mtel.event("comment.posted", {
+    app.event("comment.posted", {
       service: "details",
       mentions: 2,
       ids,
@@ -38,10 +39,10 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
       body: { complete: true, optional: undefined },
     });
     ids.push("later");
-    mtel.event("mention.queued", { recipient_id: "U2" });
-    mtel.event("mention.queued", { recipient_id: "U5" });
+    app.event("mention.queued", { recipient_id: "U2" });
+    app.event("mention.queued", { recipient_id: "U5" });
   });
-  await mtel.flush();
+  await output.flush();
   assert.deepEqual(
     requests.map((r) => r.scopeLogs[0].logRecords.length),
     [2, 1],
@@ -101,9 +102,8 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
     location: "C:\\src\\app.ts:42",
     "error.type": "domain",
   };
-  mtel.init({ source: local, otlp: { endpoint: base } });
-  mtel.event("request.done");
-  await mtel.flush();
+  mtel.createEmitter({ source: local, sink: output.sink }).event("request.done");
+  await output.flush();
   const scoped = requests.at(-1);
   const attrs2 = fields(scoped.scopeLogs[0].logRecords[0].attributes);
   assert.deepEqual(fields(scoped.resource.attributes), {
@@ -135,18 +135,19 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
   assert.equal(attrs2["error.type"], undefined);
   assert.equal(attrs2["code.file.path"].stringValue, "C:\\src\\app.ts");
   assert.equal(attrs2["code.line.number"].intValue, 42);
-  mtel.init({
-    source: {
-      service: "alias",
-      "service.name": "configured",
-      env: "prod",
-      "deployment.environment.name": "prod",
-      process_id: "0",
-    },
-    otlp: { endpoint: base },
-  });
-  mtel.event("request.done");
-  await mtel.flush();
+  mtel
+    .createEmitter({
+      source: {
+        service: "alias",
+        "service.name": "configured",
+        env: "prod",
+        "deployment.environment.name": "prod",
+        process_id: "0",
+      },
+      sink: output.sink,
+    })
+    .event("request.done");
+  await output.flush();
   assert.deepEqual(fields(requests.at(-1).resource.attributes), {
     "service.name": { stringValue: "configured" },
     "deployment.environment.name": { stringValue: "prod" },
@@ -159,9 +160,10 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
     "app.ts:-1",
     "app.ts:9007199254740992",
   ]) {
-    mtel.init({ source: { location, process_id: "bad" }, otlp: { endpoint: base } });
-    mtel.event("request.done");
-    await mtel.flush();
+    mtel
+      .createEmitter({ source: { location, process_id: "bad" }, sink: output.sink })
+      .event("request.done");
+    await output.flush();
     const item = requests.at(-1);
     const invalid = fields(item.scopeLogs[0].logRecords[0].attributes);
     assert.equal(invalid["code.file.path"], undefined);
@@ -169,60 +171,36 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
     assert.equal(fields(invalid.source.kvlistValue.values).location.stringValue, location);
     assert.equal(fields(item.resource.attributes)["process.pid"], undefined);
   }
-  mtel.init({ source: {}, captureLocation: false, otlp: { endpoint: base } });
-  mtel.event("service.started");
-  await mtel.flush();
-  assert.deepEqual(
-    requests.at(-1).scopeLogs[0].logRecords[0].attributes,
-    ["body", "source", "context"].map((key) => ({
-      key,
-      value: { kvlistValue: { values: [] } },
-    })),
-  );
-  for (const path of ["/error", "/partial", "/redirect"]) {
-    mtel.init({ source, otlp: { endpoint: base + path } });
-    mtel.event("comment.posted");
-    await assert.rejects(mtel.flush());
-    assert.equal(requests.at(-1).path, path);
-  }
 });
 
-test("shutdown drains records queued during a flush and reports final rejections", async (t) => {
-  const first = Promise.withResolvers();
-  const release = Promise.withResolvers();
+test("the application owns OTLP transport, partial success and provider shutdown", async (t) => {
   const received = [];
   const server = createServer(async (req, res) => {
-    let data = "";
-    for await (const chunk of req) data += chunk;
-    const { logRecords } = JSON.parse(data).resourceLogs[0].scopeLogs[0];
-    received.push(...logRecords.map((record) => record.eventName));
-    if (received.length === 1) {
-      first.resolve();
-      await release.promise;
-    }
-    if (req.url === "/partial")
-      return res.end(JSON.stringify({ partialSuccess: { rejectedLogRecords: "1" } }));
-    res.end("{}");
+    assert.equal(req.headers["content-type"], "application/x-protobuf");
+    assert.equal(req.url, "/custom");
+    const parts = [];
+    for await (const chunk of req) parts.push(chunk);
+    received.push(Buffer.concat(parts));
+    res.writeHead(200, { "content-type": "application/x-protobuf" });
+    res.end(Buffer.from([10, 2, 8, 1]));
   });
   server.listen(0, "127.0.0.1");
   t.after(() => server.close());
   await once(server, "listening");
-  const endpoint = "http://127.0.0.1:" + server.address().port;
-  const app = mtel.createEmitter({ source: {}, otlp: { endpoint } });
+  const exporter = new OTLPLogExporter({
+    url: "http://127.0.0.1:" + server.address().port + "/custom",
+  });
+  const processor = new BatchLogRecordProcessor({ exporter, scheduledDelayMillis: 60000 });
+  const provider = new LoggerProvider({ processors: [processor] });
+  const app = mtel.createEmitter({ source: { service: "comments" }, sink: new OtelSink(provider) });
   app.event("comment.posted");
-  const flushing = app.flush();
-  await first.promise;
-  app.event("comment.indexed");
-  const closing = app.shutdown();
-  app.event("comment.deleted");
-  release.resolve();
-  await Promise.all([flushing, closing, app.shutdown()]);
-  assert.deepEqual(received, ["comment.posted", "comment.indexed"]);
-
-  mtel.init({ source: {}, otlp: { endpoint: endpoint + "/partial" } });
-  mtel.event("comment.flagged");
-  await assert.rejects(mtel.shutdown(), /OTLP rejected 1 records/);
-  assert.equal(received.at(-1), "comment.flagged");
+  await app.shutdown();
+  assert.equal(received.length, 0);
+  provider.getLogger("app").emit({ eventName: "after.close" });
+  await provider.shutdown();
+  assert.equal(received.length, 1);
+  assert.ok(received[0].includes("comment.posted"));
+  assert.ok(received[0].includes("after.close"));
 });
 
 test("API requests and audit records share scoped IDs but use independent exporters", async (t) => {
@@ -255,10 +233,12 @@ test("API requests and audit records share scoped IDs but use independent export
     server.listen(0, "127.0.0.1");
     t.after(() => server.close());
     await once(server, "listening");
-    return { source: { service }, otlp: { endpoint: "http://127.0.0.1:" + server.address().port } };
+    return collectorSink(t, "http://127.0.0.1:" + server.address().port);
   }
-  mtel.init(await receiver("api"));
-  const audit = mtel.createEmitter(await receiver("audit"));
+  const requests = await receiver("api");
+  const changes = await receiver("audit");
+  mtel.init({ source: { service: "api" }, sink: requests.sink });
+  const audit = mtel.createEmitter({ source: { service: "audit" }, sink: changes.sink });
   await Promise.all(
     ["U1", "U2"].map((user_id) =>
       mtel.scope({ user_id }).run(async () => {
@@ -268,7 +248,7 @@ test("API requests and audit records share scoped IDs but use independent export
       }),
     ),
   );
-  await Promise.all([mtel.flush(), audit.flush()]);
+  await Promise.all([requests.flush(), changes.flush()]);
   assert.equal(received.length, 4);
   for (const service of ["api", "audit"]) {
     const events = received.filter((entry) => entry.service === service);

@@ -3,8 +3,8 @@ import { once } from "node:events";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import * as grpc from "@grpc/grpc-js";
-import * as mtel from "monotelemetry";
-import { clientInterceptor, serverInterceptor } from "monotelemetry/grpc";
+import * as mtel from "@monotelemetry/node";
+import { clientInterceptor, serverInterceptor } from "@monotelemetry/node/grpc";
 
 const method = {
   path: "/test.Delivery/Notify",
@@ -21,7 +21,7 @@ test("gRPC metadata follows unary and streaming handlers on a shared channel", a
     notify: method,
     stream: { ...method, path: "/test.Delivery/Stream", requestStream: true, responseStream: true },
   };
-  const service = new grpc.Server({ interceptors: [serverInterceptor(["comment_id", "local"])] });
+  const service = new grpc.Server({ interceptors: [serverInterceptor()] });
   service.addService(definition, {
     async notify(call, done) {
       await setImmediate();
@@ -39,7 +39,7 @@ test("gRPC metadata follows unary and streaming handlers on a shared channel", a
   );
   const Client = grpc.makeGenericClientConstructor(definition, "Delivery");
   const client = new Client("127.0.0.1:" + port, grpc.credentials.createInsecure(), {
-    interceptors: [clientInterceptor(["comment_id", "remote"])],
+    interceptors: [clientInterceptor()],
   });
   t.after(() => {
     client.close();
@@ -56,7 +56,10 @@ test("gRPC metadata follows unary and streaming handlers on a shared channel", a
   await Promise.all(
     ["C1", "C2"].map((comment_id) =>
       mtel.scope({ comment_id, local: "x", remote: "y" }).run(async () => {
-        assert.deepEqual(await send(), { ctx: { comment_id }, body: { recipient_id: "U2" } });
+        assert.deepEqual(await send(), {
+          ctx: { comment_id, local: "x", remote: "y", foreign: "ok" },
+          body: { recipient_id: "U2" },
+        });
         const stream = client.stream();
         const messages = [];
         stream.on("data", (message) => messages.push(message));
@@ -65,12 +68,12 @@ test("gRPC metadata follows unary and streaming handlers on a shared channel", a
         stream.end("two");
         await completed;
         assert.deepEqual(messages, [
-          { ctx: { comment_id }, body: "one" },
-          { ctx: { comment_id }, body: "two" },
+          { ctx: { comment_id, local: "x", remote: "y" }, body: "one" },
+          { ctx: { comment_id, local: "x", remote: "y" }, body: "two" },
         ]);
       }),
     ),
   );
   assert.deepEqual(metadata.get("baggage"), ["foreign=ok"]);
-  assert.deepEqual((await send()).ctx, {});
+  assert.deepEqual((await send()).ctx, { foreign: "ok" });
 });

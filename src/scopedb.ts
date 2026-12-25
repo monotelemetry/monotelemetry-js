@@ -1,5 +1,12 @@
 import type { AppendStream, Client } from "scopedb";
-import { limits, maxBufferedBytes, tableName, type SinkOptions } from "./batch.js";
+import {
+  batchSize,
+  intervalMs,
+  maxQueueSize,
+  maxBufferedBytes,
+  tableName,
+  type SinkOptions,
+} from "./batch.js";
 import { deliver } from "./context.js";
 import type { Event, Sink } from "./index.js";
 
@@ -19,9 +26,8 @@ export class ScopeDBSink implements Sink {
     return new ScopeDBSink(client, options);
   }
 
-  constructor(client: Client, { table = "events", ...options }: SinkOptions = {}) {
+  constructor(client: Client, { table = "events" }: SinkOptions = {}) {
     const [name, schema, database] = tableName(table, 3).split(".").reverse();
-    const { batchSize, intervalMs, maxQueueSize } = limits(options);
     this.#stream = deliver(() =>
       client
         .table(name!, { database, schema })
@@ -36,7 +42,15 @@ export class ScopeDBSink implements Sink {
   }
 
   emit(record: Event): void {
-    if (!this.#shutdown) this.#stream.trySend(record);
+    if (!this.#shutdown) {
+      this.#stream.trySend({
+        time: record.time,
+        name: record.name,
+        body: record.body,
+        source: record.source,
+        context: record.context,
+      });
+    }
   }
 
   async #finish(action: "flush" | "shutdown") {

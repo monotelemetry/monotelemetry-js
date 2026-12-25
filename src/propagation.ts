@@ -1,32 +1,95 @@
 import type { IncomingHttpHeaders } from "node:http";
+import { unescape } from "node:querystring";
 import { toUSVString } from "node:util";
-import { context, scope, type Fields } from "./context.js";
+import { bind, context, remoteTrace, type Fields, type Remote } from "./context.js";
+import { traceContext } from "./trace.js";
 
 type Carrier = Headers | IncomingHttpHeaders;
 type Initial = ConstructorParameters<typeof Headers>[0];
 const token = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const reserved = new Set(["traceId", "spanId", "traceFlags", "trace_id", "span_id", "trace_flags"]);
 
-export function propagation(keys: readonly string[]) {
-  const allowed = new Set(keys.filter((key) => token.test(key) && !reserved.has(key)));
+function validKey(key: string) {
+  return token.test(key) && !reserved.has(key) && !/^(traceparent|tracestate)$/i.test(key);
+}
+
+function header(headers: Carrier, key: string) {
+  if (headers instanceof Headers) return headers.get(key);
+  const values: string[] = [];
+  for (const name in headers) {
+    if (!Object.hasOwn(headers, name) || name.toLowerCase() !== key) continue;
+    const value = headers[name];
+    if (Array.isArray(value)) values.push(...value);
+    else if (value !== undefined) values.push(value);
+  }
+  return values.length ? values.join(",") : undefined;
+}
+
+function validState(raw: string) {
+  if (raw.length > 8192 || /[^\t -~]/.test(raw)) return false;
+  const parts = raw.split(",");
+  const keys = new Set<string>();
+  for (const rawPart of parts) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    const sep = part.indexOf("=");
+    const key = part.slice(0, sep);
+    const value = part.slice(sep + 1);
+    if (keys.size >= 32 || sep < 1 || keys.has(key)) return false;
+    if (
+      !/^(?:[a-z][a-z0-9_*\/-]{0,255}|[a-z0-9][a-z0-9_*\/-]{0,240}@[a-z][a-z0-9_*\/-]{0,13})$/.test(
+        key,
+      )
+    )
+      return false;
+    if (!/^[ -~]{1,256}$/.test(value) || value.includes("=")) return false;
+    keys.add(key);
+  }
+  return keys.size > 0;
+}
+
+function remoteFrom(headers: Carrier): Remote | undefined {
+  const parent = header(headers, "traceparent")?.replace(/^[ \t]+|[ \t]+$/g, "");
+  if (!parent || parent.length > 512 || /[\r\n,]/.test(parent)) return;
+  if (!/^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}(?:-[!-~]+)?$/.test(parent)) return;
+  if (parent.startsWith("ff") || (parent.startsWith("00") && parent.length !== 55)) return;
+  if (parent.slice(3, 35) === "0".repeat(32) || parent.slice(36, 52) === "0".repeat(16)) return;
+  const raw = header(headers, "tracestate");
+  return { parent, state: raw && validState(raw) ? raw : undefined };
+}
+
+export interface PropagationOptions {
+  traceContext?: boolean;
+}
+
+export function propagation(options: PropagationOptions = {}) {
+  if (
+    !options ||
+    typeof options !== "object" ||
+    Array.isArray(options) ||
+    Object.keys(options).some((key) => key !== "traceContext") ||
+    (options.traceContext !== undefined && typeof options.traceContext !== "boolean")
+  ) {
+    throw new TypeError("Expected an options object with an optional boolean traceContext");
+  }
+  const trace = options.traceContext ?? true;
 
   function extract(headers: Carrier): Fields {
-    const value = headers instanceof Headers ? headers.get("baggage") : headers.baggage;
-    const raw = Array.isArray(value) ? value.join(",") : value;
+    const raw = header(headers, "baggage");
     if (!raw || Buffer.byteLength(raw) > 8192) return {};
     const entries = new Map<string, string>();
     const local = context();
-    for (const item of raw.split(",", 64)) {
+    const items = raw.split(",", 65);
+    if (items.length > 64) return {};
+    for (const item of items) {
       const pair = item.split(";", 1)[0]!;
       const index = pair.indexOf("=");
       if (index < 1) continue;
       const key = pair.slice(0, index).trim();
-      if (!allowed.has(key) || Object.hasOwn(local, key)) continue;
-      try {
-        entries.set(key, decodeURIComponent(pair.slice(index + 1).trim()));
-      } catch {
-        continue;
-      }
+      if (!validKey(key) || Object.hasOwn(local, key)) continue;
+      const value = pair.slice(index + 1).trim();
+      if (/%(?![0-9a-f]{2})/i.test(value)) continue;
+      entries.set(key, unescape(value));
     }
     return Object.fromEntries(entries);
   }
@@ -39,9 +102,9 @@ export function propagation(keys: readonly string[]) {
     const values = context();
     const outgoing = previous ? [previous] : [];
     let count = members.length;
-    for (const key of allowed) {
+    for (const key of Object.keys(values).sort()) {
       if (count >= 64) break;
-      if (names.has(key) || !Object.hasOwn(values, key)) continue;
+      if (!validKey(key) || names.has(key) || !Object.hasOwn(values, key)) continue;
       const value = values[key]!;
       if (key.length + value.length + 1 > 8192 - bytes) continue;
       const member = key + "=" + encodeURIComponent(toUSVString(value));
@@ -58,21 +121,38 @@ export function propagation(keys: readonly string[]) {
     const headers = new Headers(initial);
     const value = baggage(headers.get("baggage"));
     if (value) headers.set("baggage", value);
+    const remote = remoteTrace();
+    if (
+      trace &&
+      remote &&
+      !headers.has("traceparent") &&
+      !headers.has("tracestate") &&
+      !traceContext()
+    ) {
+      headers.set("traceparent", remote.parent);
+      if (remote.state) headers.set("tracestate", remote.state);
+    }
     return headers;
   }
 
+  function receive(headers: Carrier) {
+    return bind(extract(headers), trace ? remoteFrom(headers) : undefined);
+  }
+
   return {
+    receive,
     extract,
     baggage,
     inject,
     middleware(req: { headers: IncomingHttpHeaders }, _res: unknown, next: () => void) {
-      scope(extract(req.headers)).run(next);
+      receive(req.headers).run(next);
     },
     fetch(client: typeof fetch = globalThis.fetch): typeof fetch {
       return (input, init) => {
         const request = input instanceof Request ? input : undefined;
         const headers = inject(init?.headers ?? request?.headers);
-        if (!headers.has("baggage")) return client(input, init);
+        if (!headers.has("baggage") && !headers.has("traceparent") && !headers.has("tracestate"))
+          return client(input, init);
         const mode = init?.redirect ?? request?.redirect;
         return client(input, {
           ...init,

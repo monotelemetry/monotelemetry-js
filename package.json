@@ -1,9 +1,15 @@
 {
-  "name": "monotelemetry",
+  "name": "@monotelemetry/node",
   "version": "0.1.0",
   "description": "Structured events with scoped context for Node.js.",
   "license": "Apache-2.0",
-  "repository": "github:monotelemetry/monotelemetry-js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/monotelemetry/monotelemetry-js.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=22.15.0"
   },
@@ -18,29 +24,43 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./grpc": {
-      "types": "./dist/grpc.d.ts",
-      "default": "./dist/grpc.js"
+    "./bigquery": {
+      "types": "./dist/bigquery.d.ts",
+      "default": "./dist/bigquery.js"
     },
+    "./bigquery/schema.sql": "./schemas/bigquery/schema.sql",
     "./clickhouse": {
       "types": "./dist/clickhouse.d.ts",
       "default": "./dist/clickhouse.js"
     },
+    "./clickhouse/schema.sql": "./schemas/clickhouse/schema.sql",
     "./duckdb": {
       "types": "./dist/duckdb.d.ts",
       "default": "./dist/duckdb.js"
     },
+    "./duckdb/schema.sql": "./schemas/duckdb/schema.sql",
+    "./grpc": {
+      "types": "./dist/grpc.d.ts",
+      "default": "./dist/grpc.js"
+    },
+    "./otlp": {
+      "types": "./dist/otlp.d.ts",
+      "default": "./dist/otlp.js"
+    },
+    "./postgres": {
+      "types": "./dist/postgres.d.ts",
+      "default": "./dist/postgres.js"
+    },
+    "./postgres/schema.sql": "./schemas/postgres/schema.sql",
     "./scopedb": {
       "types": "./dist/scopedb.d.ts",
       "default": "./dist/scopedb.js"
     },
+    "./scopedb/catalog.json": "./schemas/scopedb/catalog.json",
     "./snowflake": {
       "types": "./dist/snowflake.d.ts",
       "default": "./dist/snowflake.js"
     },
-    "./clickhouse/schema.sql": "./schemas/clickhouse/schema.sql",
-    "./duckdb/schema.sql": "./schemas/duckdb/schema.sql",
-    "./scopedb/catalog.json": "./schemas/scopedb/catalog.json",
     "./snowflake/schema.sql": "./schemas/snowflake/schema.sql"
   },
   "scripts": {
@@ -51,7 +71,10 @@
   "peerDependencies": {
     "@clickhouse/client": "^1.26.0",
     "@duckdb/node-api": "^2.0.1-r.2",
+    "@google-cloud/bigquery": "^8.0.0",
     "@grpc/grpc-js": "^1.14.0",
+    "@opentelemetry/sdk-logs": "^3.2.0",
+    "pg": "^8.13.0",
     "scopedb": "^0.6.0",
     "snowflake-sdk": "^3.5.0"
   },
@@ -62,7 +85,16 @@
     "@duckdb/node-api": {
       "optional": true
     },
+    "@google-cloud/bigquery": {
+      "optional": true
+    },
     "@grpc/grpc-js": {
+      "optional": true
+    },
+    "@opentelemetry/sdk-logs": {
+      "optional": true
+    },
+    "pg": {
       "optional": true
     },
     "scopedb": {
@@ -75,11 +107,17 @@
   "devDependencies": {
     "@clickhouse/client": "^1.26.0",
     "@duckdb/node-api": "^2.0.1-r.2",
+    "@google-cloud/bigquery": "^8.0.0",
     "@grpc/grpc-js": "^1.14.7",
     "@opentelemetry/context-async-hooks": "^3.2.0",
+    "@opentelemetry/exporter-logs-otlp-http": "0.303.0",
+    "@opentelemetry/exporter-logs-otlp-proto": "0.303.0",
+    "@opentelemetry/sdk-logs": "^3.2.0",
     "@opentelemetry/sdk-trace": "^3.2.0",
     "@types/node": "^22.0.0",
+    "@types/pg": "^8.11.0",
     "express": "^5.3.0",
+    "pg": "^8.13.0",
     "pino": "^10.4.0",
     "scopedb": "^0.6.0",
     "snowflake-sdk": "^3.5.0",
@@ -89,10 +127,7 @@
   "dependencies": {
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/core": "^3.2.0",
-    "@opentelemetry/otlp-exporter-base": "0.303.0",
-    "@opentelemetry/otlp-transformer": "0.303.0",
     "@opentelemetry/resources": "^3.2.0",
-    "@opentelemetry/sdk-logs": "^3.2.0",
     "otel-api-1-9": "npm:@opentelemetry/api@~1.9.0"
   }
 }

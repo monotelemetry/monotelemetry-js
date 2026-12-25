@@ -1,11 +1,32 @@
 import { Writable } from "node:stream";
-import { context, reporting, type Fields } from "./context.js";
+import type { SpanContext } from "@opentelemetry/api";
+import { context, suppressed } from "./context.js";
 import type { Body, Event, Source, Value } from "./index.js";
-import { traceContext, type NativeRecord, type TraceContext } from "./otlp.js";
+import type { Resource } from "@opentelemetry/resources";
+import { traceContext } from "./trace.js";
+
+export type NativeLogger = "pino" | "winston";
+
+interface Scope {
+  name: string;
+  version?: string;
+  schemaUrl?: string;
+  attributes?: Record<string, unknown>;
+}
+
+export interface NativeRecord {
+  logger?: NativeLogger;
+  event?: boolean;
+  hasError?: boolean;
+  scope: Scope;
+  resource?: Resource;
+  attributes: Body;
+  droppedAttributesCount?: number;
+}
 
 export type Captured = Omit<Event, "source"> & {
   source?: Source;
-  span: TraceContext | undefined;
+  span: SpanContext | undefined;
   native: NativeRecord;
 };
 type Time = readonly [number, number];
@@ -16,8 +37,8 @@ export interface RecordedSpan {
   kind: number;
   startTime: Time;
   endTime: Time;
-  spanContext(): TraceContext;
-  parentSpanContext?: TraceContext;
+  spanContext(): SpanContext;
+  parentSpanContext?: SpanContext;
   parentSpanId?: string;
   instrumentationScope: NativeRecord["scope"];
   resource?: NativeRecord["resource"];
@@ -27,7 +48,7 @@ export interface RecordedSpan {
   droppedEventsCount?: number;
   droppedLinksCount?: number;
   links: readonly {
-    context: TraceContext;
+    context: SpanContext;
     attributes?: Attributes;
     droppedAttributesCount?: number;
   }[];
@@ -43,22 +64,23 @@ function timestamp([seconds, nanos]: Time) {
   return new Date(seconds * 1000).toISOString().slice(0, -4) + String(nanos).padStart(9, "0") + "Z";
 }
 
-function traceDetails(context: TraceContext) {
+function traceDetails(context: SpanContext) {
   const traceState = context.traceState?.serialize();
   return {
-    traceFlags: context.traceFlags,
-    ...(traceState && { traceState }),
-    ...(context.isRemote && { isRemote: true }),
+    trace_flags: context.traceFlags,
+    ...(traceState && { trace_state: traceState }),
+    ...(context.isRemote && { is_remote: true }),
   };
 }
 
 function spanBody(span: RecordedSpan) {
   const parentSpanId = span.parentSpanContext?.spanId ?? span.parentSpanId;
   return {
-    spanName: span.name,
+    span_name: span.name,
     kind: ["internal", "server", "client", "producer", "consumer"][span.kind],
     ...traceDetails(span.spanContext()),
-    ...(parentSpanId && { parentSpanId }),
+    ...(parentSpanId && { parent_span_id: parentSpanId }),
+    ...(span.parentSpanContext?.isRemote && { parent_span_is_remote: true }),
   };
 }
 
@@ -139,7 +161,7 @@ class LogStream extends Writable {
   }
 
   #entry(chunk: unknown): LogEntry | undefined {
-    if (reporting.getStore()) return;
+    if (suppressed()) return;
     const emitter = this.getEmitter();
     if (!emitter) return;
     const line = typeof chunk === "string" || Buffer.isBuffer(chunk);
@@ -159,10 +181,6 @@ class LogStream extends Writable {
     const name = text(body.event) ?? text(body.eventName) ?? "log";
     if (body.event === name) delete body.event;
     if (body.eventName === name) delete body.eventName;
-    if (line && Object.hasOwn(body, "msg")) {
-      setLogField(body, "message", body.msg);
-      delete body.msg;
-    }
     const level = info?.[Symbol.for("level")];
     if (typeof level === "string") body.level = level;
     const date = new Date(time ?? Date.now());
@@ -188,7 +206,7 @@ class LogStream extends Writable {
         body.pid > 0 &&
         (pid === undefined || pid === body.pid)
       ) {
-        if (pid === undefined) source.processId = body.pid;
+        if (pid === undefined) source.process_id = body.pid;
         delete body.pid;
       }
       if (text(body.hostname) && (host === undefined || host === body.hostname)) {
@@ -230,7 +248,7 @@ class LogStream extends Writable {
   }
 
   override _write(entry: LogEntry | undefined, _: BufferEncoding, done: WriteCallback) {
-    if (entry) reporting.run(true, () => entry.emitter.capture(entry.record));
+    if (entry) entry.emitter.capture(entry.record);
     done();
   }
 }
@@ -241,7 +259,7 @@ export function adapters(getEmitter: () => Emitter | undefined) {
   }
 
   function spanProcessor() {
-    const scopes = new WeakMap<object, { fields: Fields; emitter: Emitter }>();
+    const scopes = new WeakMap<object, LogEntry>();
     const pending = new Set<Flush>();
     let flushing: Promise<void> | undefined;
 
@@ -266,29 +284,30 @@ export function adapters(getEmitter: () => Emitter | undefined) {
 
     return {
       onStart(span: RecordedSpan) {
-        if (reporting.getStore()) return;
+        if (suppressed()) return;
         const emitter = getEmitter();
         if (!emitter) return;
-        const fields = context();
-        scopes.set(span, { fields, emitter });
-        emitter.track(pending);
-        const attributes = span.attributes as Body;
-        emitter.capture({
-          name: "span.started",
-          time: timestamp(span.startTime),
-          native: { scope: span.instrumentationScope, resource: span.resource, attributes },
-          context: fields,
-          body: { ...spanBody(span), ...(Object.keys(attributes).length && { attributes }) },
-          span: traceContext(span.spanContext()),
+        const attributes = structuredClone(span.attributes) as Body;
+        scopes.set(span, {
+          emitter,
+          record: {
+            name: "span.started",
+            time: timestamp(span.startTime),
+            native: { scope: span.instrumentationScope, resource: span.resource, attributes },
+            context: context(),
+            body: { ...spanBody(span), ...(Object.keys(attributes).length && { attributes }) },
+            span: traceContext(span.spanContext()),
+          },
         });
       },
       onEnd(span: RecordedSpan) {
         const saved = scopes.get(span);
         if (!saved) return;
         scopes.delete(span);
-        const { fields, emitter } = saved;
+        const { record, emitter } = saved;
         emitter.track(pending);
-        const origin = { context: fields, span: traceContext(span.spanContext()) };
+        emitter.capture(record);
+        const origin = { context: record.context, span: record.span };
         const scope = span.instrumentationScope;
         const resource = span.resource;
         for (const event of span.events) {
@@ -301,6 +320,7 @@ export function adapters(getEmitter: () => Emitter | undefined) {
               scope,
               resource,
               attributes,
+              event: true,
               droppedAttributesCount: event.droppedAttributesCount,
             },
             body: attributes,
@@ -316,17 +336,17 @@ export function adapters(getEmitter: () => Emitter | undefined) {
           body: {
             ...spanBody(span),
             status: ["unset", "ok", "error"][span.status.code],
-            ...(span.status.message && { statusMessage: span.status.message }),
+            ...(span.status.message && { status_message: span.status.message }),
             attributes,
-            ...(droppedAttributesCount && { droppedAttributesCount }),
-            ...(droppedEventsCount && { droppedEventsCount }),
-            ...(droppedLinksCount && { droppedLinksCount }),
+            ...(droppedAttributesCount && { dropped_attributes_count: droppedAttributesCount }),
+            ...(droppedEventsCount && { dropped_events_count: droppedEventsCount }),
+            ...(droppedLinksCount && { dropped_links_count: droppedLinksCount }),
             links: span.links.map(({ context, attributes, droppedAttributesCount }) => ({
-              traceId: context.traceId,
-              spanId: context.spanId,
+              trace_id: context.traceId,
+              span_id: context.spanId,
               ...traceDetails(context),
               attributes: (attributes ?? {}) as Body,
-              ...(droppedAttributesCount && { droppedAttributesCount }),
+              ...(droppedAttributesCount && { dropped_attributes_count: droppedAttributesCount }),
             })),
           },
         });

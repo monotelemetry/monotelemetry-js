@@ -2,18 +2,21 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
 import express from "express";
-import * as mtel from "monotelemetry";
+import * as mtel from "@monotelemetry/node";
 
-test("Express and fetch carry only selected context across concurrent requests", async (t) => {
+test("Express and fetch carry all eligible context across concurrent requests", async (t) => {
   const events = [];
-  mtel.init({ source: { service: "notifications" }, sink: (e) => events.push(e) });
-  const wire = mtel.propagation(["user_id", "post_id", "comment_id", "note"]);
+  const emitter = mtel.createEmitter({
+    source: { service: "notifications" },
+    sink: (e) => events.push(e),
+  });
+  const wire = mtel.propagation();
   const app = express();
   app.use(wire.middleware);
   app.use(express.json());
   app.post("/notify", async (req, res) => {
     await new Promise((resolve) => setImmediate(resolve));
-    mtel.event("notification.sent", { recipient_id: req.body.recipient_id });
+    emitter.event("notification.sent", { recipient_id: req.body.recipient_id });
     res.json({ id: req.get("x-id"), context: mtel.context() });
   });
   app.get("/redirect", (req, res) => res.redirect("/notify"));
@@ -31,10 +34,11 @@ test("Express and fetch carry only selected context across concurrent requests",
         headers,
         body: JSON.stringify({ recipient_id: "U2" }),
       });
-      const response = await mtel
-        .scope({ ...selected, private: "local" })
-        .run(() => request(input));
-      assert.deepEqual(await response.json(), { id: user_id, context: selected });
+      const response = await mtel.scope({ ...selected, tenant: "T1" }).run(() => request(input));
+      assert.deepEqual(await response.json(), {
+        id: user_id,
+        context: { ...selected, tenant: "T1" },
+      });
       assert.equal(input.headers.has("baggage"), false);
       await assert.rejects(mtel.scope(selected).run(() => request(base + "/redirect")));
     }),
@@ -43,22 +47,25 @@ test("Express and fetch carry only selected context across concurrent requests",
   for (const event of events) {
     assert.deepEqual(event.body, { recipient_id: "U2" });
     assert.equal(event.source.service, "notifications");
-    assert.equal(Object.keys(event.context).length, 4);
+    assert.equal(Object.keys(event.context).length, 5);
   }
 });
 
-test("an HTTP relay accepts selected baggage, keeps local fields and passes on a narrower set", async (t) => {
+test("an HTTP relay forwards new keys and preserves local and explicit fields", async (t) => {
   const events = [];
-  mtel.init({ source: { service: "comments" }, sink: (event) => events.push(event) });
+  const emitter = mtel.createEmitter({
+    source: { service: "comments" },
+    sink: (event) => events.push(event),
+  });
   const reserved = ["traceId", "spanId", "traceFlags", "trace_id", "span_id", "trace_flags"];
-  const accept = mtel.propagation(["user_id", "post_id", "note", "comment_id", ...reserved]);
-  const forward = mtel.propagation(["comment_id", "post_id", "user_id", "note", ...reserved]);
+  const accept = mtel.propagation();
+  const forward = mtel.propagation();
   const request = forward.fetch();
   const app = express();
   const baggage = [];
   app.get("/inbox", accept.middleware, (req, res) => {
     baggage.push(req.get("baggage"));
-    mtel.event("inbox.opened");
+    emitter.event("inbox.opened");
     res.json(mtel.context());
   });
   app.get(
@@ -66,7 +73,7 @@ test("an HTTP relay accepts selected baggage, keeps local fields and passes on a
     (req, res, next) => mtel.scope({ user_id: "local" }).run(next),
     accept.middleware,
     async (req, res) => {
-      mtel.event("comment.accepted");
+      emitter.event("comment.accepted");
       const downstream = await mtel
         .scope({
           comment_id: "C9",
@@ -74,7 +81,7 @@ test("an HTTP relay accepts selected baggage, keeps local fields and passes on a
           ...Object.fromEntries(reserved.map((key) => [key, "local"])),
         })
         .run(() => request(origin + "/inbox", { headers: { baggage: "post_id=explicit" } }));
-      mtel.event("comment.posted");
+      emitter.event("comment.posted");
       res.json(await downstream.json());
     },
   );
@@ -85,7 +92,7 @@ test("an HTTP relay accepts selected baggage, keeps local fields and passes on a
   const response = await fetch(origin + "/publish", {
     headers: {
       baggage: [
-        "user_id=external,private=x,post_id=P42;flag,note=%XX",
+        "user_id=external,tenant=T1,post_id=P42;flag,note=%XX",
         ...reserved.map((key) => key + "=ignored"),
       ].join(","),
     },
@@ -95,6 +102,7 @@ test("an HTTP relay accepts selected baggage, keeps local fields and passes on a
   assert.deepEqual(await response.json(), {
     comment_id: "C9",
     user_id: "local",
+    tenant: "T1",
     post_id: "explicit",
     note: "x\ufffd",
   });
@@ -102,7 +110,7 @@ test("an HTTP relay accepts selected baggage, keeps local fields and passes on a
     events.map((event) => event.name),
     ["comment.accepted", "inbox.opened", "comment.posted"],
   );
-  assert.deepEqual(events[0].context, { user_id: "local", post_id: "P42" });
+  assert.deepEqual(events[0].context, { user_id: "local", tenant: "T1", post_id: "P42" });
   assert.deepEqual(events[2].context, events[0].context);
   const oversized = await mtel
     .scope({ note: "x".repeat(8200), comment_id: "C1" })

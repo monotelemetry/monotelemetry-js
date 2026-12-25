@@ -4,12 +4,12 @@ import type { ClickHouseClient } from "@clickhouse/client";
 import { BatchSink, tableName, type SinkOptions } from "./batch.js";
 
 export class ClickHouseSink extends BatchSink {
-  constructor(client: ClickHouseClient, { table = "events", ...options }: SinkOptions = {}) {
+  constructor(client: ClickHouseClient, { table = "events" }: SinkOptions = {}) {
     const [name, database] = tableName(table, 2).split(".").reverse();
     const target = database ? "{database:Identifier}.{table:Identifier}" : "{table:Identifier}";
-    super(options, async (rows) => {
+    super(async (rows) => {
       const { stream } = await client.exec({
-        query: `INSERT INTO ${target} (time, name, source, context, body) FORMAT JSONEachRow`,
+        query: `INSERT INTO ${target} (time, name, body, source, context) FORMAT JSONEachRow`,
         query_params: database ? { database, table: name } : { table: name },
         values: Readable.from(Buffer.from(rows.join("\n"))),
         clickhouse_settings: {

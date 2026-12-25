@@ -8,8 +8,8 @@ import { text } from "node:stream/consumers";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { ClickHouseLogLevel, createClient } from "@clickhouse/client";
-import { createEmitter, scope } from "monotelemetry";
-import { ClickHouseSink } from "monotelemetry/clickhouse";
+import { createEmitter, scope } from "@monotelemetry/node";
+import { ClickHouseSink } from "@monotelemetry/node/clickhouse";
 
 const source = { service: "comments", version: "2.4.1", node: { primary: true, cores: 4 } };
 const context = { user_id: "U7", post_id: "P42", comment_id: "C9" };
@@ -62,7 +62,6 @@ test("ClickHouse binds identifiers and sends scoped events in one JSONEachRow in
   }
   const sdk = createEmitter({
     source,
-    captureLocation: false,
     sink: new ClickHouseSink(client, { table: "analytics.events" }),
   });
   scope(context).run(() => {
@@ -79,8 +78,15 @@ test("ClickHouse binds identifiers and sends scoped events in one JSONEachRow in
   assert.equal(params.get("wait_end_of_query"), "1");
   assert.equal(
     params.get("query"),
-    "INSERT INTO {database:Identifier}.{table:Identifier} (time, name, source, context, body) FORMAT JSONEachRow",
+    "INSERT INTO {database:Identifier}.{table:Identifier} (time, name, body, source, context) FORMAT JSONEachRow",
   );
+  assert.deepEqual(Object.keys(rows[0]), ["time", "name", "body", "source", "context"]);
+  for (const row of rows) {
+    assert.match(row.source.location, /^clickhouse[.]test[.]mjs:\d+$/);
+    assert.equal(row.source.component, "clickhouse.test");
+    delete row.source.location;
+    delete row.source.component;
+  }
   assert.deepEqual(rows, [
     { ...posted, time: new Date(rows[0].time).toISOString() },
     { ...queued, time: new Date(rows[1].time).toISOString() },
@@ -135,14 +141,14 @@ test(
     const sink = new ClickHouseSink(client);
     sink.emit(posted);
     await assert.rejects(sink.flush(), /ClickHouseSink write failed/);
-    const schema = new URL(import.meta.resolve("monotelemetry/clickhouse/schema.sql"));
+    const schema = new URL(import.meta.resolve("@monotelemetry/node/clickhouse/schema.sql"));
     await client.command({ query: await readFile(schema, "utf8") });
     sink.emit(posted);
     await sink.flush();
     sink.emit(queued);
     await sink.shutdown();
     const result = await client.query({
-      query: `SELECT time, name, source, context, body,
+      query: `SELECT time, name, body, source, context,
         body.recipient_id.:String AS recipient
       FROM events WHERE context['comment_id'] = 'C9' ORDER BY time`,
       format: "JSONEachRow",

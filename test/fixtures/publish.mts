@@ -1,4 +1,4 @@
-import * as mtel from "monotelemetry";
+import * as mtel from "@monotelemetry/node";
 
 mtel.init({ source: { service: "comments" } });
 

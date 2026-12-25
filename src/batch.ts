@@ -5,9 +5,6 @@ export const maxBufferedBytes = 8 * 1024 * 1024;
 
 export interface SinkOptions {
   table?: string;
-  batchSize?: number;
-  intervalMs?: number;
-  maxQueueSize?: number;
 }
 
 export function tableName(table: string, maxParts: number): string {
@@ -22,17 +19,11 @@ export function jsonArray(rows: string[]): string {
   return `[${rows.join(",")}]`;
 }
 
-export function limits({ batchSize = 256, intervalMs = 200, maxQueueSize = 2048 }: SinkOptions) {
-  for (const n of [batchSize, intervalMs, maxQueueSize]) {
-    if (!Number.isSafeInteger(n) || n < 1)
-      throw new RangeError("Sink limits must be positive integers");
-  }
-  if (intervalMs > 2_147_483_647) throw new RangeError("Sink interval is too long");
-  return { batchSize: Math.min(batchSize, maxQueueSize), intervalMs, maxQueueSize };
-}
+export const batchSize = 256;
+export const intervalMs = 200;
+export const maxQueueSize = 2048;
 
 export class BatchSink implements Sink {
-  readonly #limits;
   readonly #write;
   #batch: string[] = [];
   #batchBytes = 0;
@@ -43,20 +34,25 @@ export class BatchSink implements Sink {
   #loss = { failed: 0, dropped: 0 };
   #shutdown?: Promise<void>;
 
-  protected constructor(options: SinkOptions, write: (rows: string[]) => Promise<void>) {
-    this.#limits = limits(options);
+  protected constructor(write: (rows: string[]) => Promise<void>) {
     this.#write = write;
   }
 
   emit(record: Event): void {
     if (this.#shutdown) return;
-    if (this.#pending >= this.#limits.maxQueueSize) {
+    if (this.#pending >= maxQueueSize) {
       this.#loss.dropped++;
       return;
     }
     let row, bytes;
     try {
-      row = JSON.stringify(record);
+      row = JSON.stringify({
+        time: record.time,
+        name: record.name,
+        body: record.body,
+        source: record.source,
+        context: record.context,
+      });
       bytes = Buffer.byteLength(row) + 1;
     } catch {
       this.#loss.dropped++;
@@ -70,10 +66,10 @@ export class BatchSink implements Sink {
     this.#batchBytes += bytes;
     this.#pendingBytes += bytes;
     this.#pending++;
-    if (this.#batch.length >= this.#limits.batchSize) {
+    if (this.#batch.length >= batchSize) {
       this.#dispatch();
     } else if (!this.#timer) {
-      this.#timer = setTimeout(() => this.#dispatch(), this.#limits.intervalMs).unref();
+      this.#timer = setTimeout(() => this.#dispatch(), intervalMs).unref();
     }
   }
 

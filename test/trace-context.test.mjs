@@ -1,3 +1,4 @@
+import { collectorSink } from "./collector.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -6,7 +7,7 @@ import { setImmediate } from "node:timers/promises";
 import { context, trace, ROOT_CONTEXT } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { TracerProvider } from "@opentelemetry/sdk-trace";
-import * as mtel from "monotelemetry";
+import * as mtel from "@monotelemetry/node";
 
 test("OTLP captures the active OpenTelemetry span at emission and keeps domain IDs independent", async (t) => {
   const manager = new AsyncLocalStorageContextManager().enable();
@@ -27,9 +28,10 @@ test("OTLP captures the active OpenTelemetry span at emission and keeps domain I
     await provider.shutdown();
   });
   await once(receiver, "listening");
+  const output = collectorSink(t, "http://127.0.0.1:" + receiver.address().port);
   const sdk = mtel.createEmitter({
     source: { service: "comments" },
-    otlp: { endpoint: "http://127.0.0.1:" + receiver.address().port, intervalMs: 60000 },
+    sink: output.sink,
   });
   const ids = { trace_id: "a".repeat(32), span_id: "b".repeat(16), trace_flags: "01" };
   const expected = new Map();
@@ -62,7 +64,7 @@ test("OTLP captures the active OpenTelemetry span at emission and keeps domain I
     );
   });
   await tracer.startActiveSpan("export", async (span) => {
-    await sdk.flush();
+    await output.flush();
     span.end();
   });
   assert.deepEqual(requests.map((record) => record.eventName).sort(), [

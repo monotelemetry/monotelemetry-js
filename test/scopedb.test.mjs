@@ -1,3 +1,4 @@
+import { collectorSink } from "./collector.mjs";
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
@@ -8,9 +9,10 @@ import { test } from "node:test";
 import { gunzipSync } from "node:zlib";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { isTracingSuppressed } from "@opentelemetry/core";
-import * as mtel from "monotelemetry";
-import { ScopeDBSink } from "monotelemetry/scopedb";
-import { context, ROOT_CONTEXT, trace } from "otel-api-1-9";
+import * as mtel from "@monotelemetry/node";
+import { ScopeDBSink } from "@monotelemetry/node/scopedb";
+import { context } from "@opentelemetry/api";
+import { ROOT_CONTEXT, trace } from "otel-api-1-9";
 import { Client } from "scopedb";
 
 async function receiver(t, respond) {
@@ -31,9 +33,9 @@ test("CommonJS can connect with the ESM ScopeDB client", async (t) => {
     batches.push([req.url, req.headers.authorization, rows[0].name]);
     res.end(JSON.stringify({ num_rows_inserted: rows.length }));
   });
-  const { ScopeDBSink } = require("monotelemetry/scopedb");
+  const { ScopeDBSink } = require("@monotelemetry/node/scopedb");
   const sink = await ScopeDBSink.connect(endpoint, { apiKey: "test", table: "comments" });
-  const app = require("monotelemetry").createEmitter({ source: {}, sink });
+  const app = require("@monotelemetry/node").createEmitter({ source: {}, sink });
   app.event("comment.posted");
   await app.shutdown();
   assert.deepEqual(batches, [
@@ -45,7 +47,7 @@ test("CommonJS can connect with the ESM ScopeDB client", async (t) => {
   ]);
 });
 
-test("OTel 1.9 started after the database client correlates events and skips exporter requests", async (t) => {
+test("OTel correlates spans from 1.9 instrumentation and skips database and collector requests", async (t) => {
   const rows = [];
   const endpoint = await receiver(t, (req, res, batch) => {
     rows.push(...batch);
@@ -70,21 +72,22 @@ test("OTel 1.9 started after the database client correlates events and skips exp
     collector.close();
   });
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  const output = collectorSink(t, "http://127.0.0.1:" + collector.address().port);
   const app = mtel.createEmitter({
     source: { service: "comments" },
-    otlp: { endpoint: "http://127.0.0.1:" + collector.address().port },
-    sink,
+    sink: new mtel.MultiSink(output.sink, new mtel.TraceIdSink(sink)),
   });
   const ids = { traceId: "a".repeat(32), spanId: "b".repeat(16) };
   context.with(trace.setSpanContext(ROOT_CONTEXT, { ...ids, traceFlags: 1 }), () => {
     app.event("comment.posted");
-    mtel.scope({ traceId: "own" }).run(() => app.event("comment.hidden"));
+    mtel.scope({ trace_id: "own" }).run(() => app.event("comment.hidden"));
   });
   app.event("comment.restored");
   await app.shutdown();
+  await output.flush();
   assert.deepEqual(
     rows.map((r) => r.context),
-    [ids, { ...ids, traceId: "own" }, {}],
+    [{ trace_id: ids.traceId }, { trace_id: "own" }, {}],
   );
   assert.deepEqual(
     records.map((r) => r.traceId),
@@ -111,7 +114,7 @@ test("ScopeDB exports scoped events on flush and shutdown without capturing its 
   });
   const sink = new ScopeDBSink(client, { table: "telemetry.audit.comments" });
   const source = { service: "comments", version: "1.0" };
-  mtel.init({ source, sink, captureLocation: false });
+  mtel.init({ source, sink });
   t.after(mtel.shutdown);
   const context = { user_id: "U7", comment_id: "C9" };
   const body = { count: 2, recipients: ["U1", "U2"], review: { done: false, reason: null } };
@@ -123,7 +126,15 @@ test("ScopeDB exports scoped events on flush and shutdown without capturing its 
   assert.equal(batches.length, 1);
   const [posted, sent] = batches[0].rows;
   const time = new Date(posted.time).toISOString();
-  assert.deepEqual(posted, { time, name: "comment.posted", source, context, body });
+  assert.deepEqual(Object.keys(posted), ["time", "name", "body", "source", "context"]);
+  assert.match(posted.source.location, /^scopedb[.]test[.]mjs:\d+$/);
+  assert.deepEqual(posted, {
+    time,
+    name: "comment.posted",
+    body,
+    source: { ...source, component: "scopedb.test", location: posted.source.location },
+    context,
+  });
   assert.deepEqual(sent.context, context);
   mtel.event("worker.stopped");
   await Promise.all([mtel.shutdown(), mtel.shutdown()]);

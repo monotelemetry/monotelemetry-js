@@ -4,8 +4,8 @@ import { createServer } from "node:http";
 import { json } from "node:stream/consumers";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { createEmitter, scope } from "monotelemetry";
-import { SnowflakeSink } from "monotelemetry/snowflake";
+import { createEmitter, scope } from "@monotelemetry/node";
+import { SnowflakeSink } from "@monotelemetry/node/snowflake";
 
 test("Snowflake binds typed event batches and leaves the caller's session open", async (t) => {
   process.env.SNOWFLAKE_DISABLE_PLATFORM_DETECTION = "true";
@@ -50,8 +50,7 @@ test("Snowflake binds typed event batches and leaves the caller's session open",
   const body = { mentions: 2, nested: { ids: ["U2", "U5", null], enabled: true, ratio: 0.125 } };
   const emitter = createEmitter({
     source,
-    captureLocation: false,
-    sink: new SnowflakeSink(connection, { table, batchSize: 2 }),
+    sink: new SnowflakeSink(connection, { table }),
   });
   scope(context).run(() => {
     emitter.event("comment.posted", body);
@@ -59,13 +58,13 @@ test("Snowflake binds typed event batches and leaves the caller's session open",
     emitter.event("mention.queued", { recipient_id: "U5" });
   });
   await emitter.shutdown();
-  assert.equal(queries.length, 2);
+  assert.equal(queries.length, 1);
   for (const { sqlText, bindings } of queries) {
     assert.equal(
       sqlText.replace(/\s+/g, " "),
-      "INSERT INTO IDENTIFIER(?) (time, name, source, context, body) " +
+      "INSERT INTO IDENTIFIER(?) (time, name, body, source, context) " +
         `SELECT TO_TIMESTAMP_NTZ(value:time::VARCHAR, 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"'), ` +
-        "value:name::VARCHAR, value:source, value:context, value:body " +
+        "value:name::VARCHAR, value:body, value:source, value:context " +
         "FROM TABLE(FLATTEN(INPUT => PARSE_JSON(?)))",
     );
     assert.deepEqual(bindings[1], { type: "TEXT", value: table });
@@ -74,11 +73,19 @@ test("Snowflake binds typed event batches and leaves the caller's session open",
   const batches = queries.map(({ bindings }) => JSON.parse(bindings[2].value));
   assert.deepEqual(
     batches.map((batch) => batch.length),
-    [2, 1],
+    [3],
   );
   const [posted, first, second] = batches.flat();
   assert.equal(posted.time, new Date(posted.time).toISOString());
-  assert.deepEqual(posted, { time: posted.time, name: "comment.posted", source, context, body });
+  assert.deepEqual(Object.keys(posted), ["time", "name", "body", "source", "context"]);
+  assert.match(posted.source.location, /^snowflake[.]test[.]mjs:\d+$/);
+  assert.deepEqual(posted, {
+    time: posted.time,
+    name: "comment.posted",
+    body,
+    source: { ...source, component: "snowflake.test", location: posted.source.location },
+    context,
+  });
   assert.deepEqual([first.body, second.body], [{ recipient_id: "U2" }, { recipient_id: "U5" }]);
 
   const sink = new SnowflakeSink(connection);
@@ -94,14 +101,14 @@ test("Snowflake binds typed event batches and leaves the caller's session open",
   await assert.rejects(sink.flush(), {
     message: "SnowflakeSink write failed (1 failed, 0 dropped)",
   });
-  assert.equal(queries.length, 3);
-  assert.equal(queries[2].sqlText, queries[0].sqlText);
+  assert.equal(queries.length, 2);
+  assert.equal(queries[1].sqlText, queries[0].sqlText);
   fail = false;
   sink.emit(event);
   await sink.shutdown();
-  assert.equal(queries.length, 4);
-  assert.equal(queries[3].sqlText, queries[0].sqlText);
-  assert.deepEqual(queries[3].bindings[1], { type: "TEXT", value: "events" });
-  assert.deepEqual(JSON.parse(queries[3].bindings[2].value), [event]);
+  assert.equal(queries.length, 3);
+  assert.equal(queries[2].sqlText, queries[0].sqlText);
+  assert.deepEqual(queries[2].bindings[1], { type: "TEXT", value: "events" });
+  assert.deepEqual(JSON.parse(queries[2].bindings[2].value), [event]);
   assert.equal(connection.isUp(), true);
 });

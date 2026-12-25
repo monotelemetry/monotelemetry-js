@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { hostname } from "node:os";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import {
   context,
   trace,
@@ -495,10 +496,16 @@ test("Pino and Winston keep exception details without inferring failures from lo
     transports: [new winston.transports.Stream({ stream: sdk.logStream() })],
   });
   t.after(() => win.close());
-  const failures = [new TypeError("input"), new RangeError("price"), new SyntaxError("json")];
+  const failures = [
+    new TypeError("input"),
+    new RangeError("price"),
+    new SyntaxError("json"),
+    runInNewContext('new TypeError("flow")'),
+  ];
   logger.warn({ err: failures[0], other: 7 }, "retry");
   win.error(failures[1]);
   win.warn("caught", { error: failures[2], "error.type": "invalid_json" });
+  win.error("flow failed", { err: failures[3] });
   win.error("failure without details");
   logger.error("no exception");
   const custom = {
@@ -511,7 +518,7 @@ test("Pino and Winston keep exception details without inferring failures from lo
   };
   sdk.event("exception", custom);
   await output.flush();
-  assert.equal(logs.length, 6);
+  assert.equal(logs.length, 7);
   assert.deepEqual(
     groups[0].scopeLogs.map((s) => s.scope.name),
     ["api", "audit", "monotelemetry"],
@@ -884,4 +891,25 @@ test("TraceIdSink keeps the captured span's trace even before activation", async
     assert.equal(record.context.trace_id, id);
     assert.notEqual(record.context.trace_id, traceparent.slice(3, 35));
   }
+});
+
+test("piped Pino logs survive coalesced lines, partial UTF-8 and changes of scope", async () => {
+  const records = [];
+  const app = mtel.createEmitter({ source: {}, sink: (record) => records.push(record) });
+  const stream = mtel.logStream();
+  const lines = [];
+  const logger = pino({ base: null }, { write: (line) => lines.push(line) });
+  for (const msg of ["first", "中文", "last"]) logger.info(msg);
+  const bytes = Buffer.from(lines.join(""));
+  const split = bytes.indexOf("中") + 1;
+  const done = once(stream, "finish");
+  stream.cork();
+  app.run(() => mtel.scope({ id: "A" }).run(() => stream.write(bytes.subarray(0, split))));
+  app.run(() => mtel.scope({ id: "B" }).run(() => stream.end(bytes.subarray(split))));
+  await done;
+  assert.deepEqual(records.map((r) => [r.context.id, r.body.msg]), [
+    ["A", "first"],
+    ["A", "中文"],
+    ["B", "last"],
+  ]);
 });

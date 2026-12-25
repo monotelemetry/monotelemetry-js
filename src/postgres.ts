@@ -10,10 +10,13 @@ export class PostgresSink extends BatchSink {
     const sql = `INSERT INTO ${target} (time, name, body, source, context)
       SELECT * FROM jsonb_to_recordset($1::jsonb) AS e(
         time timestamptz, name text, body jsonb, source jsonb, context jsonb)`;
-    super(async (rows) => {
-      const result = await client.query(sql, [jsonArray(rows)]);
-      if (result.rowCount !== rows.length)
-        throw new Error("PostgreSQL did not insert the full batch");
-    });
+    super(
+      async (rows) => {
+        const result = await client.query(sql, [jsonArray(rows)]);
+        if (result.rowCount !== rows.length)
+          throw new Error("PostgreSQL did not insert the full batch");
+      },
+      (row) => !row.includes("\\u0000") || !row.replaceAll("\\\\", "").includes("\\u0000"),
+    );
   }
 }

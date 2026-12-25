@@ -1,4 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
+import { types } from "node:util";
 import type { SpanContext } from "@opentelemetry/api";
 import { context } from "./context.js";
 import type { Body, Event, Source, Value } from "./index.js";
@@ -65,7 +68,7 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
     info.error,
     info.message,
     ...(Array.isArray(splat) ? splat : []),
-  ].find((item): item is Error => item instanceof Error);
+  ].find(types.isNativeError);
   if (!error) return false;
   const name = error.name === "Error" ? error.constructor.name : error.name;
   const key = ["err", "error", "message"].find((key) => info[key] === error);
@@ -97,23 +100,50 @@ type WriteCallback = (error?: Error | null) => void;
 export type Entry = { emitter: Emitter; record: Captured };
 
 export class LogStream extends Writable {
+  readonly #decoder = new StringDecoder();
+  #partial?: { text: string; resume: ReturnType<typeof AsyncLocalStorage.snapshot> };
+
   constructor(private readonly getEmitter: () => Emitter | undefined) {
     super({ objectMode: true });
   }
 
-  #entry(chunk: unknown): Entry | undefined {
+  #entries(chunk: unknown, final = false): Entry[] {
+    if (typeof chunk !== "string" && !(chunk instanceof Uint8Array)) {
+      const entry = this.#entry(chunk);
+      return entry ? [entry] : [];
+    }
+    const input = typeof chunk === "string" ? chunk : this.#decoder.write(chunk);
+    const lines = input.split("\n");
+    const entries: Entry[] = [];
+    for (const [i, line] of lines.entries()) {
+      const partial = this.#partial;
+      this.#partial = undefined;
+      const more = !final && i === lines.length - 1;
+      if (!partial && !line) continue;
+      const entry = partial
+        ? partial.resume(() => this.#entry(partial.text + line, more))
+        : this.#entry(line, more);
+      if (entry) entries.push(entry);
+    }
+    return entries;
+  }
+
+  #entry(chunk: unknown, more = false): Entry | undefined {
     if (suppressed()) return;
     const emitter = this.getEmitter();
     if (!emitter) return;
-    const line = typeof chunk === "string" || Buffer.isBuffer(chunk);
+    const line = typeof chunk === "string";
     const info = line ? undefined : (chunk as Record<PropertyKey, unknown>);
     let fields;
     try {
-      const json = line ? String(chunk) : info?.[Symbol.for("message")];
+      const json = line ? chunk : info?.[Symbol.for("message")];
       fields = JSON.parse(
         typeof json === "string" && (line || json.startsWith("{")) ? json : JSON.stringify(chunk),
       );
     } catch {
+      if (more && line && chunk.length <= 8 * 1024 * 1024 && chunk.trimStart().startsWith("{")) {
+        this.#partial = { text: chunk, resume: AsyncLocalStorage.snapshot() };
+      }
       return;
     }
     if (!fields || typeof fields !== "object") return;
@@ -175,21 +205,22 @@ export class LogStream extends Writable {
     encoding: BufferEncoding | WriteCallback = "utf8",
     cb?: WriteCallback,
   ) {
-    const entry = chunk === null ? null : this.#entry(chunk);
+    const entries = chunk === null ? null : this.#entries(chunk);
     return typeof encoding === "function"
-      ? super.write(entry, encoding)
-      : super.write(entry, encoding, cb);
+      ? super.write(entries, encoding)
+      : super.write(entries, encoding, cb);
   }
 
   override end(chunk?: unknown, encoding: BufferEncoding | (() => void) = "utf8", cb?: () => void) {
-    const entry = chunk == null || typeof chunk === "function" ? chunk : this.#entry(chunk);
+    const entries = chunk == null || typeof chunk === "function" ? chunk : this.#entries(chunk, true);
+    this.#partial = undefined;
     return typeof encoding === "function"
-      ? super.end(entry, encoding)
-      : super.end(entry, encoding, cb);
+      ? super.end(entries, encoding)
+      : super.end(entries, encoding, cb);
   }
 
-  override _write(entry: Entry | undefined, _: BufferEncoding, done: WriteCallback) {
-    if (entry) entry.emitter.capture(entry.record);
+  override _write(entries: Entry[], _: BufferEncoding, done: WriteCallback) {
+    for (const entry of entries) entry.emitter.capture(entry.record);
     done();
   }
 }

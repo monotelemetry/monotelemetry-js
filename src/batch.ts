@@ -25,6 +25,7 @@ export const maxQueueSize = 2048;
 
 export class BatchSink implements Sink {
   readonly #write;
+  readonly #accepts;
   #batch: string[] = [];
   #batchBytes = 0;
   #pendingBytes = 0;
@@ -34,7 +35,11 @@ export class BatchSink implements Sink {
   #loss = { failed: 0, dropped: 0 };
   #shutdown?: Promise<void>;
 
-  protected constructor(write: (rows: string[]) => Promise<void>) {
+  protected constructor(
+    write: (rows: string[]) => Promise<void>,
+    accepts?: (row: string) => boolean,
+  ) {
+    this.#accepts = accepts;
     this.#write = write;
   }
 
@@ -58,7 +63,7 @@ export class BatchSink implements Sink {
       this.#loss.dropped++;
       return;
     }
-    if (this.#pendingBytes + bytes > maxBufferedBytes) {
+    if (this.#pendingBytes + bytes > maxBufferedBytes || (this.#accepts && !this.#accepts(row))) {
       this.#loss.dropped++;
       return;
     }

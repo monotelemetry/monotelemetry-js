@@ -123,11 +123,14 @@ export class OpenTelemetrySink implements Sink {
     private readonly resource?: Resource,
   ) {}
 
-  static fromProcessor(processor: LogRecordProcessor): Sink {
+  static fromProcessor(processor: LogRecordProcessor) {
     const { LoggerProvider: SdkLoggerProvider } =
       require("@opentelemetry/sdk-logs") as typeof import("@opentelemetry/sdk-logs");
     let last: OpenTelemetrySink | undefined;
+    const flush = () => processor.forceFlush();
     return {
+      flush,
+      shutdown: flush,
       emit(record: Event) {
         const detected = reporting.getStore()?.native?.resource;
         const attributes = resourceAttributes(record.source, detected);

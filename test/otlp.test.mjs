@@ -42,7 +42,7 @@ test("An application-owned OTel processor preserves field types and batches", as
     app.event("mention.queued", { recipient_id: "U2" });
     app.event("mention.queued", { recipient_id: "U5" });
   });
-  await output.flush();
+  await app.shutdown();
   assert.deepEqual(
     requests.map((r) => r.scopeLogs[0].logRecords.length),
     [2, 1],
@@ -102,8 +102,9 @@ test("An application-owned OTel processor preserves field types and batches", as
     location: "C:\\src\\app.ts:42",
     "error.type": "domain",
   };
-  mtel.createEmitter({ source: local, sink: output.sink }).event("request.done");
-  await output.flush();
+  const worker = mtel.createEmitter({ source: local, sink: output.sink });
+  worker.event("request.done");
+  await worker.flush();
   const scoped = requests.at(-1);
   const attrs2 = fields(scoped.scopeLogs[0].logRecords[0].attributes);
   assert.deepEqual(fields(scoped.resource.attributes), {

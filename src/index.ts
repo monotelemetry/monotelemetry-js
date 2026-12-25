@@ -120,12 +120,17 @@ function emitter(options: Options) {
   }
 
   return {
+    source,
     emit,
     capture({ span: trace, native, ...record }: Captured) {
       if (trace) {
         record.context = { traceId: trace.traceId, spanId: trace.spanId, ...record.context };
       }
-      const origin: Record<string, Value> = { component: native.scope.name, ...source };
+      const origin: Record<string, Value> = {
+        component: native.scope.name,
+        ...source,
+        ...record.source,
+      };
       const file = native.attributes["code.file.path"];
       const line = native.attributes["code.line.number"];
       if (

@@ -33,18 +33,20 @@ export interface OtlpOptions {
 const resourceNames = new Map([
   ["service", "service.name"],
   ["version", "service.version"],
+  ["instanceId", "service.instance.id"],
   ["instance_id", "service.instance.id"],
   ["env", "deployment.environment.name"],
   ["region", "cloud.region"],
   ["zone", "cloud.availability_zone"],
   ["host", "host.name"],
+  ["processId", "process.pid"],
   ["process_id", "process.pid"],
   ["cluster", "k8s.cluster.name"],
   ["namespace", "k8s.namespace.name"],
   ["pod", "k8s.pod.name"],
   ["container", "k8s.container.name"],
-  ["service.namespace", "service.namespace"],
-  ["container.name", "container.name"],
+  ["serviceNamespace", "service.namespace"],
+  ["containerName", "container.name"],
 ]);
 
 export type TraceContext = SpanContext;
@@ -69,7 +71,7 @@ interface Scope {
 
 export interface NativeRecord {
   logger?: NativeLogger;
-  errorKey?: string;
+  hasError?: boolean;
   scope: Scope;
   resource?: Resource;
   attributes: Body;
@@ -112,9 +114,7 @@ const winstonLevels = new Map([
 ]);
 
 function logFields(body: Record<string, Value>, logger: NativeLogger) {
-  const key = logger === "pino" ? "msg" : "message";
-  const message = body[key];
-  const { level } = body;
+  const { level, message } = body;
   let severityText = typeof level === "string" ? level : undefined;
   if (logger === "pino" && typeof level === "number") severityText = pinoLevels.get(level);
   const label = severityText?.toLowerCase();
@@ -127,7 +127,7 @@ function logFields(body: Record<string, Value>, logger: NativeLogger) {
     severityNumber = pinoCustomSeverities[Math.max(0, Math.min(index, count - 1))];
   }
   if (severityNumber !== undefined || severityText !== undefined) delete body.level;
-  if (message !== undefined) delete body[key];
+  if (message != null) delete body.message;
   return {
     severityText,
     severityNumber,
@@ -159,25 +159,6 @@ function resourceAttributes(source: Source, detected?: Resource) {
     else if (name === "process.pid") delete fields[name];
   }
   return fields;
-}
-
-function logAttributes(native: NativeRecord, eventName: string, body: Record<string, Value>) {
-  const label = native.logger === "pino" ? "name" : "label";
-  if (body[label] === native.scope.name) delete body[label];
-  if (body.event === eventName) delete body.event;
-  if (body.eventName === eventName) delete body.eventName;
-  const attrs = native.attributes;
-  if (!Object.hasOwn(attrs, "exception.type")) return;
-  const key = native.errorKey;
-  const error = key ? { ...(body[key] as Body) } : body;
-  const type = native.logger === "pino" ? "type" : "name";
-  if (error[type] === attrs["exception.type"]) delete error[type];
-  if (error.message === attrs["exception.message"]) delete error.message;
-  if (error.stack === attrs["exception.stacktrace"]) delete error.stack;
-  if (key) {
-    if (Object.keys(error).length) body[key] = error;
-    else delete body[key];
-  }
 }
 
 const dropped = createContextKey("monotelemetry.droppedAttributesCount");
@@ -225,7 +206,7 @@ export function exporter(source: Source, options: OtlpOptions) {
       export(records, done) {
         deliver(() => {
           for (const record of records) {
-            const local = record.attributes["mtel.source"] as Record<string, Value>;
+            const local = record.attributes.source as Record<string, Value>;
             const attributes = record.resource.attributes;
             for (const [key, name] of resourceNames) {
               const value = attributes[name];
@@ -264,6 +245,7 @@ export function exporter(source: Source, options: OtlpOptions) {
   const config = { processors: [processor], logRecordLimits: { attributeCountLimit: Infinity } };
   const base = new LoggerProvider({ resource, ...config });
   const providers = new WeakMap<Resource, LoggerProvider>();
+  let runtime: { processId: Value; host: Value; provider: LoggerProvider } | undefined;
   let pending = Promise.resolve();
 
   function finish(close: boolean) {
@@ -296,6 +278,16 @@ export function exporter(source: Source, options: OtlpOptions) {
           providers.set(detected, existing);
         }
         provider = existing;
+      } else if (
+        record.source.processId !== source.processId ||
+        record.source.host !== source.host
+      ) {
+        const { processId, host } = record.source;
+        if (!runtime || runtime.processId !== processId || runtime.host !== host) {
+          const resource = resourceFromAttributes(resourceAttributes(record.source));
+          runtime = { processId, host, provider: new LoggerProvider({ resource, ...config }) };
+        }
+        provider = runtime.provider;
       }
       const scope = native?.scope;
       const logger = provider.getLogger(scope?.name ?? "monotelemetry", scope?.version, scope);
@@ -309,15 +301,21 @@ export function exporter(source: Source, options: OtlpOptions) {
       if (span && context.spanId === span.spanId) delete context.spanId;
       if (scope?.name && local.component === scope.name) delete local.component;
       const fields: Record<string, Value> = {
-        "mtel.body": body,
-        "mtel.source": local,
-        "mtel.context": context,
+        body,
+        source: local,
+        context,
       };
       const log = native?.logger ? logFields(body, native.logger) : undefined;
-      if (native?.logger) {
-        Object.assign(fields, native.attributes);
-        logAttributes(native, record.name, body);
-      } else if (native) {
+      if (native?.hasError) {
+        const { name, message, stack, ...rest } = body.error as Record<string, Value>;
+        fields["exception.type"] = name;
+        fields["exception.message"] = message;
+        if (typeof stack === "string") fields["exception.stacktrace"] = stack;
+        else if (stack !== undefined) rest.stack = stack;
+        if (Object.keys(rest).length) body.error = rest;
+        else delete body.error;
+      }
+      if (native && !native.logger) {
         const event = native.attributes === record.body;
         const attributes = event ? body : { ...native.attributes };
         for (const [key, value] of Object.entries(attributes)) {
@@ -352,6 +350,7 @@ export function exporter(source: Source, options: OtlpOptions) {
         context: ctx,
         attributes: fields,
         ...log,
+        body: log?.body ?? record.name,
       });
     },
     flush: () => finish(false),

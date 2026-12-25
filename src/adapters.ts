@@ -1,9 +1,10 @@
 import { Writable } from "node:stream";
 import { context, reporting, type Fields } from "./context.js";
-import type { Body, Event, Value } from "./index.js";
+import type { Body, Event, Source, Value } from "./index.js";
 import { traceContext, type NativeRecord, type TraceContext } from "./otlp.js";
 
 export type Captured = Omit<Event, "source"> & {
+  source?: Source;
   span: TraceContext | undefined;
   native: NativeRecord;
 };
@@ -65,48 +66,66 @@ function text(value: unknown) {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
-function logAttributes(body: Record<string, Value>, winston?: Record<PropertyKey, unknown>) {
-  let errorKey: string | undefined;
-  const fields: Record<string, string> = {};
-  if (winston) {
-    const splat = winston[Symbol.for("splat")];
-    const error = [
-      winston,
-      winston.err,
-      winston.error,
-      winston.message,
-      ...(Array.isArray(splat) ? splat : []),
-    ].find((item): item is Error => item instanceof Error);
-    if (error) {
-      const name = error.name === "Error" ? error.constructor.name : error.name;
-      const key = winston.err === error ? "err" : winston.error === error ? "error" : undefined;
-      errorKey = key;
-      if (key) {
-        body[key] = { name, message: error.message, stack: error.stack, ...(body[key] as Body) };
-      } else {
-        body.name ??= name;
-        body.stack ??= error.stack;
-        if (typeof body.message !== "string") body.message = error.message;
-      }
-      fields["exception.type"] = name;
-      fields["exception.message"] = error.message;
-      if (error.stack) fields["exception.stacktrace"] = error.stack;
-    }
-  } else {
-    const err = body.err as Body | undefined;
-    if (typeof err?.type === "string" && typeof err.message === "string") {
-      errorKey = "err";
-      fields["exception.type"] = err.type;
-      fields["exception.message"] = err.message;
-      if (typeof err.stack === "string") fields["exception.stacktrace"] = err.stack;
+function setLogField(body: Record<string, Value>, key: string, value: Value) {
+  if (Object.hasOwn(body, key)) {
+    const extra = body.extra;
+    if (extra && typeof extra === "object" && !Array.isArray(extra) && !Object.hasOwn(extra, key)) {
+      body.extra = { ...extra, [key]: body[key] };
+    } else {
+      body.extra = { ...(extra !== undefined && { extra }), [key]: body[key] };
     }
   }
-  return { attributes: fields, errorKey };
+  body[key] = value;
+}
+
+function captureError(body: Record<string, Value>, info?: Record<PropertyKey, unknown>) {
+  if (!info) {
+    const err = body.err as Body | undefined;
+    if (typeof err?.type !== "string" || typeof err.message !== "string") return false;
+    const { type, ...error } = err;
+    if (error.name !== type) setLogField(error, "name", type);
+    setLogField(body, "error", error);
+    delete body.err;
+    return true;
+  }
+
+  const splat = info[Symbol.for("splat")];
+  const error = [
+    info,
+    info.err,
+    info.error,
+    info.message,
+    ...(Array.isArray(splat) ? splat : []),
+  ].find((item): item is Error => item instanceof Error);
+  if (!error) return false;
+  const name = error.name === "Error" ? error.constructor.name : error.name;
+  const key = ["err", "error", "message"].find((key) => info[key] === error);
+  const details = key && body[key];
+  const fields: Record<string, Value> = {
+    ...(details && typeof details === "object" && !Array.isArray(details) ? (details as Body) : {}),
+    name,
+    message: error.message,
+  };
+  if (key && key !== "message") {
+    delete body[key];
+  } else {
+    if (body.name === name) delete body.name;
+    if (body.stack === error.stack) delete body.stack;
+    if (typeof body.message !== "string") body.message = error.message;
+    if ("code" in error && body.code === error.code) {
+      fields.code = body.code;
+      delete body.code;
+    }
+  }
+  if (error.stack) fields.stack = error.stack;
+  setLogField(body, "error", fields);
+  return true;
 }
 
 export type Flush = () => Promise<void>;
 
 interface Emitter {
+  source: Source;
   capture(record: Captured): void;
   track(pending: Set<Flush>): void;
 }
@@ -135,19 +154,56 @@ class LogStream extends Writable {
       return;
     }
     if (!fields || typeof fields !== "object") return;
-    const { [line ? "time" : "timestamp"]: time, ...body } = fields;
+    const timeKey = line ? "time" : "timestamp";
+    const { [timeKey]: time, ...body } = fields;
     const name = text(body.event) ?? text(body.eventName) ?? "log";
+    if (body.event === name) delete body.event;
+    if (body.eventName === name) delete body.eventName;
+    if (line && Object.hasOwn(body, "msg")) {
+      setLogField(body, "message", body.msg);
+      delete body.msg;
+    }
     const level = info?.[Symbol.for("level")];
     if (typeof level === "string") body.level = level;
     const date = new Date(time ?? Date.now());
+    if (!Number.isFinite(date.getTime())) {
+      body[timeKey] = time;
+      date.setTime(Date.now());
+    }
     const logger = line ? "pino" : "winston";
-    const scope = { name: text(line ? body.name : body.label) ?? logger };
+    const label = line ? "name" : "label";
+    const component = text(body[label]);
+    const scope = { name: component ?? logger };
+    const source: Record<string, Value> = {};
+    if (component) {
+      source.component = component;
+      delete body[label];
+    }
+    if (line) {
+      const defaults = emitter.source;
+      const pid = defaults.processId ?? defaults.process_id ?? defaults["process.pid"];
+      const host = defaults.host ?? defaults["host.name"];
+      if (
+        Number.isSafeInteger(body.pid) &&
+        body.pid > 0 &&
+        (pid === undefined || pid === body.pid)
+      ) {
+        if (pid === undefined) source.processId = body.pid;
+        delete body.pid;
+      }
+      if (text(body.hostname) && (host === undefined || host === body.hostname)) {
+        if (host === undefined) source.host = body.hostname;
+        delete body.hostname;
+      }
+    }
+    const hasError = captureError(body, info);
     return {
       emitter,
       record: {
         name,
-        time: Number.isFinite(date.getTime()) ? date.toISOString() : new Date().toISOString(),
-        native: { logger, scope, ...logAttributes(body, info) },
+        time: date.toISOString(),
+        native: { logger, scope, hasError, attributes: {} },
+        source,
         context: context(),
         span: traceContext(),
         body,

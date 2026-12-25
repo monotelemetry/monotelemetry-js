@@ -57,18 +57,19 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
   ]);
   const log = first.scopeLogs[0].logRecords[0];
   assert.equal(log.eventName, "comment.posted");
+  assert.deepEqual(log.body, { stringValue: "comment.posted" });
   assert.match(log.timeUnixNano, /^\d{19}$/);
   assert.match(log.observedTimeUnixNano, /^\d{19}$/);
   const attrs = fields(log.attributes);
-  const body = fields(attrs["mtel.body"].kvlistValue.values);
-  const origin = fields(attrs["mtel.source"].kvlistValue.values);
-  const context = fields(attrs["mtel.context"].kvlistValue.values);
+  const body = fields(attrs.body.kvlistValue.values);
+  const origin = fields(attrs.source.kvlistValue.values);
+  const context = fields(attrs.context.kvlistValue.values);
   assert.deepEqual(Object.keys(attrs).sort(), [
+    "body",
     "code.file.path",
     "code.line.number",
-    "mtel.body",
-    "mtel.context",
-    "mtel.source",
+    "context",
+    "source",
   ]);
   assert.deepEqual(body.service, { stringValue: "details" });
   assert.deepEqual(Object.keys(origin).sort(), ["component", "region"]);
@@ -118,7 +119,7 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
     "k8s.container.name": { stringValue: "app-node" },
     "service.namespace": { stringValue: "business" },
   });
-  const localFields = fields(attrs2["mtel.source"].kvlistValue.values);
+  const localFields = fields(attrs2.source.kvlistValue.values);
   assert.deepEqual(Object.keys(localFields).sort(), [
     "component",
     "error.type",
@@ -165,7 +166,7 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
     const invalid = fields(item.scopeLogs[0].logRecords[0].attributes);
     assert.equal(invalid["code.file.path"], undefined);
     assert.equal(invalid["code.line.number"], undefined);
-    assert.equal(fields(invalid["mtel.source"].kvlistValue.values).location.stringValue, location);
+    assert.equal(fields(invalid.source.kvlistValue.values).location.stringValue, location);
     assert.equal(fields(item.resource.attributes)["process.pid"], undefined);
   }
   mtel.init({ source: {}, captureLocation: false, otlp: { endpoint: base } });
@@ -173,7 +174,7 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
   await mtel.flush();
   assert.deepEqual(
     requests.at(-1).scopeLogs[0].logRecords[0].attributes,
-    ["mtel.body", "mtel.source", "mtel.context"].map((key) => ({
+    ["body", "source", "context"].map((key) => ({
       key,
       value: { kvlistValue: { values: [] } },
     })),
@@ -235,9 +236,9 @@ test("API requests and audit records share scoped IDs but use independent export
         .stringValue;
       for (const record of scopeLogs[0].logRecords) {
         const attrs = fields(record.attributes);
-        const body = fields(attrs["mtel.body"].kvlistValue.values);
-        const context = fields(attrs["mtel.context"].kvlistValue.values);
-        const origin = fields(attrs["mtel.source"].kvlistValue.values);
+        const body = fields(attrs.body.kvlistValue.values);
+        const context = fields(attrs.context.kvlistValue.values);
+        const origin = fields(attrs.source.kvlistValue.values);
         received.push({
           service,
           name,

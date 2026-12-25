@@ -79,7 +79,7 @@ test("OTLP captures the active OpenTelemetry span at emission and keeps domain I
     );
     if (actual.traceId) actual.flags ??= 0;
     assert.deepEqual(actual, expected.get(record.eventName) ?? {});
-    const values = record.attributes.find((item) => item.key === "mtel.context").value.kvlistValue
+    const values = record.attributes.find((item) => item.key === "context").value.kvlistValue
       .values;
     assert.deepEqual(
       Object.fromEntries(values.map((item) => [item.key, item.value.stringValue])),

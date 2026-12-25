@@ -16,16 +16,12 @@ export function context(): Fields {
   return active.getStore() ?? empty;
 }
 
-export function snapshot(fields: Fields, parent: Fields = empty): Fields {
-  const copy = { ...parent, ...fields };
-  for (const value of Object.values(copy)) {
-    if (typeof value !== "string") throw new TypeError("Source and context values must be strings");
-  }
-  return Object.freeze(copy);
-}
-
 export function scope(fields: Fields) {
-  const values = snapshot(fields, context());
+  const copy = { ...context(), ...fields };
+  for (const value of Object.values(copy)) {
+    if (typeof value !== "string") throw new TypeError("Context values must be strings");
+  }
+  const values = Object.freeze(copy);
   return {
     run<T>(work: () => T): T {
       return active.run(values, work);

@@ -34,7 +34,7 @@ async function query(connection, sql) {
 
 test("DuckDB writes scoped events and nested values only after the table exists", async (t) => {
   const connection = await connect(t);
-  const source = { service: "comments", version: "2.4.1" };
+  const source = { service: "comments", version: "2.4.1", runtime: { apps: [3, true, null] } };
   const context = { user_id: "U7", comment_id: "C9" };
   const sdk = mtel.createEmitter({
     source,

@@ -20,7 +20,7 @@ import {
 } from "@opentelemetry/sdk-logs";
 import { trace as activeTrace } from "otel-api-1-9";
 import { deliver } from "./context.js";
-import type { Body, Event, Fields, Value } from "./index.js";
+import type { Body, Event, Fields, Source, Value } from "./index.js";
 
 export interface OtlpOptions {
   endpoint: string;
@@ -69,6 +69,7 @@ interface Scope {
 
 export interface NativeRecord {
   logger?: NativeLogger;
+  errorKey?: string;
   scope: Scope;
   resource?: Resource;
   attributes: Body;
@@ -110,14 +111,9 @@ const winstonLevels = new Map([
   ["emerg", 23],
 ]);
 
-function logFields({ name, body }: Event, logger?: NativeLogger) {
-  if (!logger) {
-    if (name !== "log") return;
-    if (typeof body.level === "number" && typeof body.msg === "string") logger = "pino";
-    else if (typeof body.level === "string" && typeof body.message === "string") logger = "winston";
-    else return;
-  }
-  const message = logger === "pino" ? body.msg : body.message;
+function logFields(body: Record<string, Value>, logger: NativeLogger) {
+  const key = logger === "pino" ? "msg" : "message";
+  const message = body[key];
   const { level } = body;
   let severityText = typeof level === "string" ? level : undefined;
   if (logger === "pino" && typeof level === "number") severityText = pinoLevels.get(level);
@@ -130,6 +126,8 @@ function logFields({ name, body }: Event, logger?: NativeLogger) {
     const index = Math.floor(((level - 10) / 60) * count);
     severityNumber = pinoCustomSeverities[Math.max(0, Math.min(index, count - 1))];
   }
+  if (severityNumber !== undefined || severityText !== undefined) delete body.level;
+  if (message !== undefined) delete body[key];
   return {
     severityText,
     severityNumber,
@@ -137,36 +135,54 @@ function logFields({ name, body }: Event, logger?: NativeLogger) {
   };
 }
 
-function resourceAttributes(source: Fields, detected?: Resource) {
+function resourceValue(name: string, value: unknown) {
+  if (name === "process.pid") {
+    if (typeof value === "string" && /^\d+$/.test(value)) value = Number(value);
+    return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+      ? value
+      : undefined;
+  }
+  if (typeof value !== "string" || !value.trim()) return;
+  if (name === "service.name" && /^unknown_service(?::|$)/.test(value)) return;
+  return value;
+}
+
+function resourceAttributes(source: Source, detected?: Resource) {
   const fields = { ...detected?.attributes };
   for (const [key, name] of resourceNames) {
     const alias = key === "env" && source[key] === "prod" ? "production" : source[key];
-    const values = [fields[name], source[name], alias];
-    if (name === "process.pid") {
-      const pid = values.find(
-        (value) =>
-          (typeof value === "number" || (typeof value === "string" && /^\d+$/.test(value))) &&
-          Number.isSafeInteger(Number(value)) &&
-          Number(value) > 0,
-      );
-      if (pid !== undefined) fields[name] = Number(pid);
-      else delete fields[name];
-      continue;
-    }
-    const value = values.find(
-      (value) =>
-        typeof value === "string" &&
-        value.trim() &&
-        !(name === "service.name" && /^unknown_service(?::|$)/.test(value)),
-    );
+    const value =
+      resourceValue(name, fields[name]) ??
+      resourceValue(name, source[name]) ??
+      resourceValue(name, alias);
     if (value !== undefined) fields[name] = value;
+    else if (name === "process.pid") delete fields[name];
   }
   return fields;
 }
 
+function logAttributes(native: NativeRecord, eventName: string, body: Record<string, Value>) {
+  const label = native.logger === "pino" ? "name" : "label";
+  if (body[label] === native.scope.name) delete body[label];
+  if (body.event === eventName) delete body.event;
+  if (body.eventName === eventName) delete body.eventName;
+  const attrs = native.attributes;
+  if (!Object.hasOwn(attrs, "exception.type")) return;
+  const key = native.errorKey;
+  const error = key ? { ...(body[key] as Body) } : body;
+  const type = native.logger === "pino" ? "type" : "name";
+  if (error[type] === attrs["exception.type"]) delete error[type];
+  if (error.message === attrs["exception.message"]) delete error.message;
+  if (error.stack === attrs["exception.stacktrace"]) delete error.stack;
+  if (key) {
+    if (Object.keys(error).length) body[key] = error;
+    else delete body[key];
+  }
+}
+
 const dropped = createContextKey("monotelemetry.droppedAttributesCount");
 
-export function exporter(source: Fields, options: OtlpOptions) {
+export function exporter(source: Source, options: OtlpOptions) {
   const { endpoint, batchSize = 256, intervalMs = 1000, timeoutMs = 5000 } = options;
   const url = new URL(endpoint);
   if (url.pathname === "/") url.pathname = "/v1/logs";
@@ -208,6 +224,17 @@ export function exporter(source: Fields, options: OtlpOptions) {
     exporter: {
       export(records, done) {
         deliver(() => {
+          for (const record of records) {
+            const local = record.attributes["mtel.source"] as Record<string, Value>;
+            const attributes = record.resource.attributes;
+            for (const [key, name] of resourceNames) {
+              const value = attributes[name];
+              if (value === undefined) continue;
+              if (resourceValue(name, local[name]) === value) delete local[name];
+              const alias = key === "env" && local[key] === "prod" ? "production" : local[key];
+              if (resourceValue(name, alias) === value) delete local[key];
+            }
+          }
           transport.export(records, (result) => {
             if (result.code === ExportResultCode.FAILED) {
               failure ??= result.error ?? new Error("OTLP export failed");
@@ -234,7 +261,8 @@ export function exporter(source: Fields, options: OtlpOptions) {
     shutdown: () => batch.shutdown(),
   };
   const resource = resourceFromAttributes(resourceAttributes(source));
-  const base = new LoggerProvider({ resource, processors: [processor] });
+  const config = { processors: [processor], logRecordLimits: { attributeCountLimit: Infinity } };
+  const base = new LoggerProvider({ resource, ...config });
   const providers = new WeakMap<Resource, LoggerProvider>();
   let pending = Promise.resolve();
 
@@ -264,7 +292,7 @@ export function exporter(source: Fields, options: OtlpOptions) {
             : resourceFromAttributes(resourceAttributes(source, detected), {
                 schemaUrl: detected.schemaUrl,
               });
-          existing = new LoggerProvider({ resource: mapped, processors: [processor] });
+          existing = new LoggerProvider({ resource: mapped, ...config });
           providers.set(detected, existing);
         }
         provider = existing;
@@ -274,20 +302,47 @@ export function exporter(source: Fields, options: OtlpOptions) {
       let ctx = span ? trace.setSpanContext(ROOT_CONTEXT, span) : ROOT_CONTEXT;
       if (native?.droppedAttributesCount)
         ctx = ctx.setValue(dropped, native.droppedAttributesCount);
+      const body = { ...record.body };
+      const local = { ...record.source };
+      const context = { ...record.context };
+      if (span && context.traceId === span.traceId) delete context.traceId;
+      if (span && context.spanId === span.spanId) delete context.spanId;
+      if (scope?.name && local.component === scope.name) delete local.component;
       const fields: Record<string, Value> = {
-        "mtel.body": record.body,
-        "mtel.source": record.source,
-        "mtel.context": record.context,
+        "mtel.body": body,
+        "mtel.source": local,
+        "mtel.context": context,
       };
-      for (const [key, value] of Object.entries(native?.attributes ?? {})) {
-        if (!Object.hasOwn(fields, key)) fields[key] = value;
+      const log = native?.logger ? logFields(body, native.logger) : undefined;
+      if (native?.logger) {
+        Object.assign(fields, native.attributes);
+        logAttributes(native, record.name, body);
+      } else if (native) {
+        const event = native.attributes === record.body;
+        const attributes = event ? body : { ...native.attributes };
+        for (const [key, value] of Object.entries(attributes)) {
+          if (!key || Object.hasOwn(fields, key)) continue;
+          fields[key] = value;
+          delete attributes[key];
+        }
+        if (!event) {
+          if (Object.keys(attributes).length) body.attributes = attributes;
+          else delete body.attributes;
+          if (span && body.traceFlags === span.traceFlags) delete body.traceFlags;
+          if (body.droppedAttributesCount === native.droppedAttributesCount)
+            delete body.droppedAttributesCount;
+        }
       }
-      const location = record.source.location?.match(/^(.+):(\d+)$/);
-      const file = location?.[1];
-      const line = Number(location?.[2]);
-      if (file?.trim() && !/:\d*$/.test(file) && Number.isSafeInteger(line) && line > 0) {
-        fields["code.file.path"] ??= file;
-        fields["code.line.number"] ??= line;
+      const location = typeof local.location === "string" && local.location.match(/^(.+):(\d+)$/);
+      if (location) {
+        const file = location[1]!;
+        const line = Number(location[2]);
+        if (file.trim() && !/:\d*$/.test(file) && Number.isSafeInteger(line) && line > 0) {
+          fields["code.file.path"] ??= file;
+          fields["code.line.number"] ??= line;
+          if (fields["code.file.path"] === file && fields["code.line.number"] === line)
+            delete local.location;
+        }
       }
       const ms = Date.parse(record.time);
       const ns = (ms % 1000) * 1_000_000 + Number(record.time.slice(23, -1));
@@ -296,7 +351,7 @@ export function exporter(source: Fields, options: OtlpOptions) {
         timestamp: [Math.floor(ms / 1000), ns],
         context: ctx,
         attributes: fields,
-        ...logFields(record, native?.logger),
+        ...log,
       });
     },
     flush: () => finish(false),

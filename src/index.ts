@@ -1,6 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { basename, extname } from "node:path";
-import { adapters, type Captured } from "./adapters.js";
-import { context, deliver, reporting, snapshot, type Fields } from "./context.js";
+import { adapters, type Captured, type Flush } from "./adapters.js";
+import { context, deliver, reporting, type Fields } from "./context.js";
 import {
   exporter,
   traceContext,
@@ -17,10 +18,12 @@ export type { OtlpOptions } from "./otlp.js";
 export type Value = string | number | boolean | null | undefined | readonly Value[] | Body;
 export type Body = { readonly [key: string]: Value };
 
+export type Source = Body;
+
 export interface Event {
   readonly time: string;
   readonly name: string;
-  readonly source: Fields;
+  readonly source: Source;
   readonly context: Fields;
   readonly body: Body;
 }
@@ -32,7 +35,7 @@ export interface Sink {
 }
 
 export interface Options {
-  source: Fields;
+  source: Source;
   sink?: Sink | ((record: Event) => void);
   otlp?: OtlpOptions;
   captureLocation?: boolean;
@@ -40,7 +43,7 @@ export interface Options {
 
 type Emit = (name: string, body?: Body) => void;
 
-function origin(source: Fields, emit: Emit): Fields {
+function origin(source: Source, emit: Emit): Source {
   const caller: { stack?: string } = {};
   Error.captureStackTrace(caller, emit);
   const stack = caller.stack;
@@ -56,10 +59,11 @@ function origin(source: Fields, emit: Emit): Fields {
   };
 }
 
-function emitter(options: Options, caller?: Emit) {
+function emitter(options: Options) {
   const { sink, captureLocation = true, otlp } = options;
-  const source = snapshot(options.source);
+  const source = Object.freeze(structuredClone(options.source));
   const output = otlp && exporter(source, otlp);
+  const processors = new Set<Set<Flush>>();
   let closing: Promise<void> | undefined;
 
   function send(record: Event, span: TraceContext | undefined, native?: NativeRecord) {
@@ -72,7 +76,7 @@ function emitter(options: Options, caller?: Emit) {
       };
     }
     if (typeof sink === "function") {
-      deliver(() => sink({ ...record, body: structuredClone(record.body) }));
+      deliver(() => sink(structuredClone(record)));
     } else if (sink) {
       deliver(() => sink.emit(record));
     } else if (!output) {
@@ -81,6 +85,8 @@ function emitter(options: Options, caller?: Emit) {
   }
 
   async function finish(action: "flush" | "shutdown") {
+    for (const pending of processors) pending.delete(flush);
+    processors.clear();
     const results = await Promise.allSettled([
       output?.[action](),
       typeof sink === "object" && deliver(async () => sink[action]()),
@@ -95,13 +101,17 @@ function emitter(options: Options, caller?: Emit) {
     if (failures[0]) throw failures[0].reason;
   }
 
-  function emit(name: string, body: Body = {}): void {
+  function flush() {
+    return closing ?? finish("flush");
+  }
+
+  function emit(caller: Emit, name: string, body: Body = {}): void {
     if (reporting.getStore()) return;
     send(
       {
         time: new Date().toISOString(),
         name,
-        source: captureLocation ? origin(source, caller ?? emit) : source,
+        source: captureLocation ? origin(source, caller) : source,
         context: context(),
         body,
       },
@@ -110,13 +120,12 @@ function emitter(options: Options, caller?: Emit) {
   }
 
   return {
-    event: emit,
-    capture({ span, native, ...record }: Captured) {
-      const trace = traceContext(span);
+    emit,
+    capture({ span: trace, native, ...record }: Captured) {
       if (trace) {
         record.context = { traceId: trace.traceId, spanId: trace.spanId, ...record.context };
       }
-      const origin: Record<string, string> = { component: native.scope.name, ...source };
+      const origin: Record<string, Value> = { component: native.scope.name, ...source };
       const file = native.attributes["code.file.path"];
       const line = native.attributes["code.line.number"];
       if (
@@ -130,8 +139,11 @@ function emitter(options: Options, caller?: Emit) {
       }
       send({ ...record, source: origin }, trace, native);
     },
-    flush() {
-      return closing ?? finish("flush");
+    flush,
+    track(pending: Set<Flush>) {
+      if (closing || (!output && typeof sink !== "object")) return;
+      pending.add(flush);
+      processors.add(pending);
     },
     shutdown() {
       return (closing ??= finish("shutdown"));
@@ -139,32 +151,48 @@ function emitter(options: Options, caller?: Emit) {
   };
 }
 
-export function createEmitter(options: Options) {
-  const { event, capture, flush, shutdown } = emitter(options);
-  return { event, flush, shutdown, ...adapters(capture, flush) };
+const local = new AsyncLocalStorage<ReturnType<typeof emitter>>();
+let defaultEmitter: ReturnType<typeof emitter> | undefined;
+
+function current() {
+  return local.getStore() ?? defaultEmitter;
 }
 
-let active: ReturnType<typeof emitter> | undefined;
+export function createEmitter(options: Options) {
+  const app = emitter(options);
+  function emit(name: string, body?: Body) {
+    app.emit(emit, name, body);
+  }
+  return {
+    event: emit,
+    run<T>(work: () => T): T {
+      return local.run(app, work);
+    },
+    flush: app.flush,
+    shutdown: app.shutdown,
+    ...adapters(() => app),
+  };
+}
 
 export function init(options: Options): void {
-  active = emitter(options, event);
+  defaultEmitter = emitter(options);
 }
 
 export function event(name: string, body?: Body): void {
-  active?.event(name, body);
+  current()?.emit(event, name, body);
 }
 
 export async function flush(): Promise<void> {
-  await active?.flush();
+  await current()?.flush();
 }
 
 export async function shutdown(): Promise<void> {
-  const current = active;
+  const app = current();
   try {
-    await current?.shutdown();
+    await app?.shutdown();
   } finally {
-    if (active === current) active = undefined;
+    if (defaultEmitter === app) defaultEmitter = undefined;
   }
 }
 
-export const { logStream, spanProcessor } = adapters((record) => active?.capture(record), flush);
+export const { logStream, spanProcessor } = adapters(current);

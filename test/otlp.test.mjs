@@ -71,7 +71,8 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
     "mtel.source",
   ]);
   assert.deepEqual(body.service, { stringValue: "details" });
-  assert.deepEqual(origin.service, { stringValue: "comments" });
+  assert.deepEqual(Object.keys(origin).sort(), ["component", "region"]);
+  assert.deepEqual(origin.region, { stringValue: "west" });
   assert.deepEqual(context.service, { stringValue: "upstream" });
   assert.deepEqual(origin.component, { stringValue: "otlp.test" });
   assert.equal(Object.hasOwn(body, "optional"), false);
@@ -88,7 +89,8 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
     env: "prod",
     zone: "zone-1",
     host: "worker",
-    process_id: "531",
+    process_id: 531,
+    runtime: { workers: 3, ready: true },
     "process.pid": "0",
     cluster: "cluster-a",
     namespace: "test",
@@ -117,8 +119,17 @@ test("OTLP/HTTP exports batches, preserves value types and reports rejected reco
     "service.namespace": { stringValue: "business" },
   });
   const localFields = fields(attrs2["mtel.source"].kvlistValue.values);
-  assert.equal(localFields.env.stringValue, "prod");
-  assert.equal(localFields.process_id.stringValue, "531");
+  assert.deepEqual(Object.keys(localFields).sort(), [
+    "component",
+    "error.type",
+    "process.pid",
+    "runtime",
+  ]);
+  assert.equal(localFields["process.pid"].stringValue, "0");
+  assert.deepEqual(fields(localFields.runtime.kvlistValue.values), {
+    workers: { intValue: 3 },
+    ready: { boolValue: true },
+  });
   assert.equal(localFields["error.type"].stringValue, "domain");
   assert.equal(attrs2["error.type"], undefined);
   assert.equal(attrs2["code.file.path"].stringValue, "C:\\src\\app.ts");
@@ -263,7 +274,7 @@ test("API requests and audit records share scoped IDs but use independent export
     assert.deepEqual(events.map((entry) => entry.context.user_id.stringValue).sort(), ["U1", "U2"]);
     for (const entry of events) {
       assert.equal(entry.name, service);
-      assert.equal(entry.origin.service.stringValue, service);
+      assert.equal(entry.origin.service, undefined);
       assert.equal(entry.route, "/v1/logs");
       assert.equal(entry.event, service === "api" ? "request.accepted" : "permission.changed");
       assert.equal(entry.attrs["code.file.path"].stringValue, "otlp.test.mjs");

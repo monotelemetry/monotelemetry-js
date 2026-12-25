@@ -11,7 +11,7 @@ import { ClickHouseLogLevel, createClient } from "@clickhouse/client";
 import { createEmitter, scope } from "monotelemetry";
 import { ClickHouseSink } from "monotelemetry/clickhouse";
 
-const source = { service: "comments", version: "2.4.1" };
+const source = { service: "comments", version: "2.4.1", node: { primary: true, cores: 4 } };
 const context = { user_id: "U7", post_id: "P42", comment_id: "C9" };
 const posted = {
   time: "2026-05-14T09:14:08.120456789Z",
@@ -75,6 +75,7 @@ test("ClickHouse binds identifiers and sends scoped events in one JSONEachRow in
   assert.equal(params.get("param_database"), "analytics");
   assert.equal(params.get("param_table"), "events");
   assert.equal(params.get("async_insert"), "0");
+  assert.equal(params.get("json_type_escape_dots_in_keys"), "1");
   assert.equal(params.get("wait_end_of_query"), "1");
   assert.equal(
     params.get("query"),
@@ -120,6 +121,7 @@ test(
       clickhouse_settings: {
         date_time_output_format: "iso",
         output_format_json_quote_64bit_integers: 0,
+        json_type_escape_dots_in_keys: 1,
       },
     });
     t.after(() => client.close());
@@ -141,21 +143,21 @@ test(
     await sink.shutdown();
     const result = await client.query({
       query: `SELECT time, name, source, context, body,
-        JSONExtract(body, 'recipient_id', 'Nullable(String)') AS recipient
+        body.recipient_id.:String AS recipient
       FROM events WHERE context['comment_id'] = 'C9' ORDER BY time`,
       format: "JSONEachRow",
     });
     const rows = await result.json();
-    assert.deepEqual(
-      rows.map(({ body, ...row }) => ({ ...row, body: JSON.parse(body) })),
-      [
-        { ...posted, recipient: null },
-        { ...queued, recipient: "U2" },
-      ],
-    );
+    const stored = structuredClone(posted);
+    delete stored.body.stats.empty;
+    delete stored.body.stats.missing;
+    assert.deepEqual(rows, [
+      { ...stored, recipient: null },
+      { ...queued, recipient: "U2" },
+    ]);
     const totals = await client.query({
-      query: `SELECT sum(JSONExtractUInt(body, 'mentions')) AS mentions FROM events
-      WHERE name = 'comment.posted' AND source['version'] = '2.4.1'
+      query: `SELECT sum(body.mentions.:Int64) AS mentions FROM events
+      WHERE name = 'comment.posted' AND source.version.:String = '2.4.1' AND source.node.cores.:Int64 = 4
         AND time >= toDateTime('2026-05-14 09:12:00', 'UTC')
         AND time < toDateTime('2026-05-14 09:24:00', 'UTC')
       GROUP BY toStartOfMinute(time)`,

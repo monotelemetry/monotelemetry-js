@@ -37,8 +37,130 @@ async function collector(t) {
 }
 
 function attributes(record) {
-  return Object.fromEntries(record.attributes.map(({ key, value }) => [key, value]));
+  return Object.fromEntries(
+    (record.attributes ?? record.values).map(({ key, value }) => [key, value]),
+  );
 }
+
+test("buffered logs keep the emitter, fields and active span from each write", (t) => {
+  context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  t.after(() => context.disable());
+  const records = [];
+  const app = (service) =>
+    mtel.createEmitter({
+      source: { service },
+      sink: (r) => records.push([r.source.service, r.body.msg, r.context]),
+    });
+  const worker = app("worker");
+  const audit = app("audit");
+  const stream = mtel.logStream();
+  const logger = pino({ base: null }, stream);
+  const first = { traceId: "1".repeat(32), spanId: "a".repeat(16) };
+  const second = { traceId: "2".repeat(32), spanId: "b".repeat(16) };
+  stream.cork();
+  worker.run(() =>
+    mtel.scope({ job: "A" }).run(() => {
+      logger.info("before");
+      context.with(trace.setSpanContext(ROOT_CONTEXT, { ...first, traceFlags: 1 }), () =>
+        logger.info("inside"),
+      );
+    }),
+  );
+  audit.run(() =>
+    mtel.scope({ job: "B" }).run(() =>
+      context.with(trace.setSpanContext(ROOT_CONTEXT, { ...second, traceFlags: 1 }), () => {
+        logger.info("other");
+        stream.uncork();
+      }),
+    ),
+  );
+  assert.deepEqual(records, [
+    ["worker", "before", { job: "A" }],
+    ["worker", "inside", { job: "A", ...first }],
+    ["audit", "other", { job: "B", ...second }],
+  ]);
+});
+
+test("a shared span processor flushes each originating emitter across scope changes", async (t) => {
+  const { logs, endpoint } = await collector(t);
+  const otlp = { endpoint, intervalMs: 60000 };
+  const worker = mtel.createEmitter({ source: { service: "worker" }, otlp });
+  const audit = mtel.createEmitter({ source: { service: "audit" }, otlp });
+  const provider = new TracerProvider({ spanProcessors: [mtel.spanProcessor()] });
+  const tracer = provider.getTracer("files");
+  const span = worker.run(() => tracer.startSpan("index"));
+  audit.run(() => tracer.startSpan("check").end());
+  await provider.forceFlush();
+  assert.deepEqual(logs.map((r) => r.eventName).sort(), [
+    "span.ended",
+    "span.started",
+    "span.started",
+  ]);
+  audit.run(() => {
+    span.addEvent("indexed");
+    span.end();
+  });
+  await provider.shutdown();
+  assert.deepEqual(
+    logs.slice(3).map((r) => r.eventName),
+    ["indexed", "span.ended"],
+  );
+  assert.ok(logs.slice(3).every((r) => r.spanId === span.spanContext().spanId));
+  await Promise.all([worker.shutdown(), audit.shutdown()]);
+});
+
+test("processors still flush the bound or active emitter when only logs were written", async (t) => {
+  const { logs, endpoint } = await collector(t);
+  const worker = mtel.createEmitter({
+    source: { service: "worker" },
+    otlp: { endpoint, intervalMs: 60000 },
+  });
+  for (const sdk of [worker, mtel]) {
+    const provider = new TracerProvider({ spanProcessors: [sdk.spanProcessor()] });
+    const stream = sdk.logStream();
+    worker.run(() => {
+      stream.cork();
+      stream.write('{"msg":"first"}');
+      stream.end('{"msg":"last"}');
+    });
+    if (sdk === worker) await provider.forceFlush();
+    else await worker.run(() => provider.forceFlush());
+    assert.deepEqual(
+      logs.splice(0).map((r) => r.body.stringValue),
+      ["first", "last"],
+    );
+    await provider.shutdown();
+  }
+  await worker.shutdown();
+});
+
+test("processor shutdown waits for a flush in progress without closing the emitter", async () => {
+  const gate = Promise.withResolvers();
+  const calls = [];
+  const worker = mtel.createEmitter({
+    source: { service: "worker" },
+    sink: {
+      emit() {},
+      async flush() {
+        calls.push("start");
+        await gate.promise;
+        calls.push("finish");
+      },
+      async shutdown() {
+        calls.push("close");
+      },
+    },
+  });
+  const provider = new TracerProvider({ spanProcessors: [mtel.spanProcessor()] });
+  worker.run(() => provider.getTracer("files").startSpan("index").end());
+  const flushing = provider.forceFlush();
+  const closing = provider.shutdown().then(() => calls.push("shutdown"));
+  setImmediate(gate.resolve);
+  await Promise.all([flushing, closing]);
+  assert.deepEqual(calls, ["start", "finish", "shutdown"]);
+  await worker.shutdown();
+  assert.equal(calls.at(-1), "close");
+});
 
 test("Pino, Winston and recorded span events share the OTLP exporter without feeding back into it", async (t) => {
   const { logs, endpoint } = await collector(t);
@@ -146,8 +268,6 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
     assert.equal(events[name].flags, traceFlags);
     assert.deepEqual(fields(name, "context"), {
       comment_id: "C9",
-      traceId,
-      spanId,
     });
   }
   const boundaries = logs.filter((log) => log.eventName.startsWith("span."));
@@ -166,8 +286,6 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
   );
   assert.deepEqual(fields("span.ended", "context"), {
     comment_id: "C10",
-    traceId,
-    spanId: id,
   });
   assert.deepEqual(records[0].body, { spanName: "post", kind: "internal", traceFlags });
   assert.deepEqual(records[4].body, {
@@ -188,41 +306,35 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
     attributes: { method: "submit" },
     links: [{ traceId, spanId, traceFlags, attributes: { reason: "followup" } }],
   });
-  assert.deepEqual(fields("comment.posted", "source"), { service: "comments", component: "pino" });
+  assert.deepEqual(fields("comment.posted", "source"), {});
   assert.deepEqual(fields("comment.posted", "body"), {
-    event: "comment.posted",
-    msg: "published C9",
     message: "field",
-    level: 30,
     characters: 128,
   });
   assert.equal(events["comment.posted"].timeUnixNano, "1700000000123000000");
   assert.deepEqual(events["comment.posted"].body, { stringValue: "published C9" });
   assert.equal(events["comment.posted"].severityNumber, 9);
   assert.equal(events["comment.posted"].severityText, "info");
-  assert.deepEqual(fields("review.queued", "source"), { service: "audit", component: "winston" });
+  assert.deepEqual(fields("review.queued", "source"), {});
   assert.deepEqual(fields("review.queued", "body"), {
-    eventName: "review.queued",
-    message: "pending review",
-    level: "warn",
     reasons: { values: [{ stringValue: "link" }] },
   });
   assert.equal(events["review.queued"].timeUnixNano, "1749096182001000000");
   assert.deepEqual(events["review.queued"].body, { stringValue: "pending review" });
   assert.equal(events["review.queued"].severityNumber, 13);
   assert.equal(events["review.queued"].severityText, "warn");
-  assert.deepEqual(fields("review.started", "source"), {
-    service: "comments",
-    component: "moderation",
-  });
-  assert.deepEqual(fields("review.started", "body"), { mentions: 2 });
+  assert.deepEqual(fields("review.started", "source"), {});
+  assert.deepEqual(fields("review.started", "body"), {});
+  assert.equal(attributes(events["review.started"]).mentions.intValue, 2);
   assert.equal(events["review.started"].timeUnixNano, "1700000000123456789");
   assert.equal(events["log"].traceId, undefined);
   assert.deepEqual(fields("log", "context"), {});
-  assert.deepEqual(fields("log", "body"), { level: 40, msg: "missing C11" });
+  assert.deepEqual(fields("log", "body"), {});
+  assert.equal(events.log.severityNumber, 13);
+  assert.equal(events.log.body.stringValue, "missing C11");
 });
 
-test("logs share native severity and message fields across capture and direct emission", async (t) => {
+test("only captured logs export severity and message fields", async (t) => {
   const { logs, endpoint } = await collector(t);
   const records = [];
   const sdk = mtel.createEmitter({
@@ -291,17 +403,14 @@ test("logs share native severity and message fields across capture and direct em
       for (const [level, , logger = win] of winstonLevels) {
         logger.log(level, "winston " + level, { msg: "metadata" });
       }
-      sdk.event("log", fields);
-      sdk.event("log", { level: 40, msg: "pino warn" });
-      sdk.event("log.record", fields);
-      sdk.event("log", { level: "error" });
+      sdk.event("comment.saved", { message: "saved" });
       active.addEvent("log", fields);
       active.end();
       return active.spanContext();
     }),
   );
   await provider.forceFlush();
-  assert.equal(logs.length, pinoLevels.length + winstonLevels.length + 7);
+  assert.equal(logs.length, pinoLevels.length + winstonLevels.length + 4);
   assert.equal(records.length, logs.length);
   for (const [i, log] of logs.entries()) {
     assert.deepEqual(Object.keys(records[i]).sort(), ["body", "context", "name", "source", "time"]);
@@ -335,19 +444,19 @@ test("logs share native severity and message fields across capture and direct em
     assert.equal(log.severityText, level);
     assert.deepEqual(log.body, { stringValue: "winston " + level });
   }
-  for (const [msg, severity, label] of [
-    ["winston field", 17, "error"],
-    ["pino warn", 13, "warn"],
-  ]) {
-    const matches = logs.filter((log) => log.body?.stringValue === msg);
-    assert.equal(matches.length, 2);
-    for (const log of matches) {
-      assert.equal(log.severityNumber, severity);
-      assert.equal(log.severityText, label);
-    }
-  }
   const plain = logs.filter((log) => log.body === undefined);
-  assert.deepEqual(plain.map((log) => log.eventName).sort(), ["log", "log.record", "span.ended", "span.started"]);
+  assert.deepEqual(plain.map((log) => log.eventName).sort(), [
+    "comment.saved",
+    "log",
+    "span.ended",
+    "span.started",
+  ]);
+  const spanEvent = attributes(plain.find((log) => log.eventName === "log"));
+  assert.equal(spanEvent.level.stringValue, "error");
+  assert.equal(spanEvent.message.stringValue, "winston field");
+  assert.equal(spanEvent.msg.stringValue, "pino field");
+  const domain = attributes(plain.find((log) => log.eventName === "comment.saved"));
+  assert.equal(attributes(domain["mtel.body"].kvlistValue).message.stringValue, "saved");
   for (const log of plain) {
     assert.equal(log.severityNumber, undefined);
     assert.equal(log.severityText, undefined);
@@ -376,7 +485,6 @@ test("Pino and Winston keep exception details without inferring failures from lo
   win.error("failure without details");
   logger.error("no exception");
   const custom = {
-    level: "error",
     "error.type": "custom",
     "exception.type": "custom",
     traceId: "a".repeat(32),
@@ -392,21 +500,28 @@ test("Pino and Winston keep exception details without inferring failures from lo
     ["api", "audit", "monotelemetry"],
   );
   for (const failure of failures) {
-    const attrs = attributes(logs.find((log) =>
-      attributes(log)["exception.message"]?.stringValue === failure.message
-    ));
+    const attrs = attributes(
+      logs.find((log) => attributes(log)["exception.message"]?.stringValue === failure.message),
+    );
     assert.equal(attrs["exception.type"].stringValue, failure.name);
     assert.equal(attrs["exception.message"].stringValue, failure.message);
     assert.equal(attrs["exception.stacktrace"].stringValue, failure.stack);
     assert.equal(attrs["error.type"], undefined);
     assert.equal(attrs.other, undefined);
+    const body = attributes(attrs["mtel.body"].kvlistValue);
+    for (const key of ["err", "error", "name", "label", "stack", "message", "msg", "level"])
+      assert.equal(body[key], undefined);
   }
   assert.equal(records[0].body.err.type, "TypeError");
   assert.equal(records[1].body.message, "price");
   assert.equal(records[1].body.stack, failures[1].stack);
   assert.equal(records[2].body.error.name, "SyntaxError");
   assert.equal(records[2].body["error.type"], "invalid_json");
-  assert.equal(logs.find((log) => attributes(log)["exception.type"]?.stringValue === "RangeError").body.stringValue, "price");
+  assert.equal(
+    logs.find((log) => attributes(log)["exception.type"]?.stringValue === "RangeError").body
+      .stringValue,
+    "price",
+  );
   const plain = logs.filter((log) => !attributes(log)["exception.message"]);
   assert.equal(plain.length, 3);
   for (const log of plain) {
@@ -530,7 +645,9 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
   assert.equal(event["http.response.status_code"].intValue, 403);
   assert.equal(event["error.type"].stringValue, "unauthorized");
   assert.deepEqual(event.ids.arrayValue.values, [{ intValue: 1 }, { intValue: 2 }]);
-  assert(event["mtel.body"].kvlistValue);
+  assert.deepEqual(event["mtel.body"].kvlistValue.values, [
+    { key: "mtel.body", value: { stringValue: "inside" } },
+  ]);
   assert.equal(records[2].body["mtel.body"], "inside");
   assert.equal(logs[2].droppedAttributesCount, 1);
   const last = attributes(logs[3]);
@@ -538,7 +655,22 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
   assert.equal(last["error.type"].stringValue, "denied");
   assert.equal(last["code.line.number"].intValue, 12);
   assert.equal(last.success.boolValue, false);
-  assert(last["mtel.source"].kvlistValue);
+  assert.deepEqual(attributes(last["mtel.source"].kvlistValue), {
+    service: { stringValue: "orders" },
+    "service.name": { stringValue: "configured" },
+    host: { stringValue: "fallback" },
+    "process.pid": { stringValue: "42" },
+  });
+  const remaining = attributes(last["mtel.body"].kvlistValue);
+  assert.deepEqual(remaining.attributes.kvlistValue.values, [
+    { key: "mtel.source", value: { stringValue: "inside" } },
+  ]);
+  assert.equal(remaining.traceFlags, undefined);
+  assert.equal(remaining.droppedAttributesCount, undefined);
+  assert.deepEqual(attributes(last["mtel.context"].kvlistValue), {
+    traceId: { stringValue: "domain" },
+    span_id: { stringValue: "custom" },
+  });
   assert.equal(records[3].source.location, "C:\\src\\db.ts:12");
   const body = records[3].body;
   assert.equal(body.attributes["mtel.source"], "inside");

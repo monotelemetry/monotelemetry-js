@@ -1,15 +1,9 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import type { Remote } from "./trace.js";
+import { runtime } from "./runtime.js";
 
+export type Remote = { parent: string; state?: string };
 export type Fields = Readonly<Record<string, string>>;
 
-interface Bindings {
-  fields: Fields;
-  metadata?: ReadonlyMap<string, string>;
-  remote?: Remote;
-}
-
-const active = new AsyncLocalStorage<Bindings>();
+const { active } = runtime;
 const empty = Object.freeze({});
 
 export function context(): Fields {

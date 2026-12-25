@@ -1,13 +1,11 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { basename, extname } from "node:path";
 import type { Writable } from "node:stream";
 import { LogStream, type Captured, type Flush, type NativeRecord } from "./adapters.js";
 import { context } from "./context.js";
 import type { Body, Event, Options, Source, Value } from "./index.js";
+import { current, runtime, type Emit, type Emitter } from "./runtime.js";
 import { finish, write } from "./sinks.js";
 import { deliver, reporting, traceContext, withSpan, type SpanContext } from "./trace.js";
-
-type Emit = (name: string, body?: Body) => void;
 
 function origin(source: Source, emit: Emit): Source {
   const caller: { stack?: string } = {};
@@ -25,7 +23,7 @@ function origin(source: Source, emit: Emit): Source {
   };
 }
 
-function emitter(options: Options) {
+function emitter(options: Options): Emitter {
   if ("otlp" in options) {
     throw new TypeError("Pass an OpenTelemetrySink from @monotelemetry/node/opentelemetry as the sink");
   }
@@ -126,13 +124,6 @@ function emitter(options: Options) {
   };
 }
 
-const local = new AsyncLocalStorage<ReturnType<typeof emitter>>();
-let defaultEmitter: ReturnType<typeof emitter> | undefined;
-
-export function current() {
-  return local.getStore() ?? defaultEmitter;
-}
-
 export function createEmitter(options: Options) {
   const app = emitter(options);
   function emit(name: string, body?: Body) {
@@ -141,7 +132,7 @@ export function createEmitter(options: Options) {
   return {
     event: emit,
     run<T>(work: () => T): T {
-      return local.run(app, work);
+      return runtime.local.run(app, work);
     },
     flush: app.flush,
     shutdown: app.shutdown,
@@ -150,8 +141,8 @@ export function createEmitter(options: Options) {
 }
 
 export function init(options: Options): void {
-  if (defaultEmitter) throw new Error("Default emitter already initialized");
-  defaultEmitter = emitter(options);
+  if (runtime.defaultEmitter) throw new Error("Default emitter already initialized");
+  runtime.defaultEmitter = emitter(options);
 }
 
 export function event(name: string, body?: Body): void {

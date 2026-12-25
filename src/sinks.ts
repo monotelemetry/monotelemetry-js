@@ -1,5 +1,6 @@
 import { remoteTrace } from "./context.js";
 import type { Event } from "./index.js";
+import { runtime } from "./runtime.js";
 import { reporting, traceContext } from "./trace.js";
 
 export interface Sink {
@@ -19,7 +20,9 @@ export function write(sink: Output, record: Event): void {
 }
 
 abstract class Wrapper implements Sink {
-  constructor(readonly sink: Output) {}
+  constructor(readonly sink: Output) {
+    runtime.children.set(this, [sink]);
+  }
 
   enabled(name: string): boolean {
     return enabled(this.sink, name);
@@ -33,6 +36,7 @@ export class MultiSink implements Sink {
 
   constructor(...sinks: Output[]) {
     this.sinks = sinks;
+    runtime.children.set(this, sinks);
   }
 
   enabled(name: string): boolean {
@@ -100,8 +104,8 @@ export class TraceIdSink extends Wrapper {
 export async function finish(sink: Output, action: "flush" | "shutdown"): Promise<void> {
   const outputs = new Set<Sink>();
   function visit(output: Output) {
-    if (output instanceof Wrapper) visit(output.sink);
-    else if (output instanceof MultiSink) output.sinks.forEach(visit);
+    const children = runtime.children.get(output);
+    if (children) children.forEach(visit);
     else if (typeof output !== "function") outputs.add(output);
   }
   visit(sink);

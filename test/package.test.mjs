@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { TracerProvider } from "@opentelemetry/sdk-trace";
+import { installation } from "./installation.mjs";
 
-test("packaged CommonJS and TypeScript ESM consumers emit identical comment records", (t) => {
+test("packaged CommonJS and TypeScript ESM consumers need no optional dependencies", (t) => {
   const cwd = mkdtempSync(resolve(tmpdir(), "monotelemetry-(node)-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const tarball = execFileSync(
@@ -29,27 +30,15 @@ test("packaged CommonJS and TypeScript ESM consumers emit identical comment reco
     { cwd },
   );
   const load = createRequire(resolve(cwd, "package.json"));
-  const mtel = load("@monotelemetry/node");
-  const { spanProcessor } = load("@monotelemetry/node/opentelemetry");
   const { exports } = createRequire(import.meta.url)("../package.json");
   for (const path of Object.keys(exports)) {
     load.resolve("@monotelemetry/node" + path.slice(1));
   }
   const sdkRequire = createRequire(load.resolve("@monotelemetry/node"));
-  const records = [];
-  const sdk = mtel.createEmitter({ source: { service: "worker" }, sink: (r) => records.push(r) });
-  const provider = new TracerProvider({ spanProcessors: [spanProcessor(sdk)] });
-  t.after(() => provider.shutdown());
-  const span = provider.getTracer("jobs").startSpan("deliver");
-  span.addEvent("comment.sent");
-  span.end();
-  assert.equal(records.length, 3);
-  for (const record of records) {
-    assert.equal(record.context.trace_id, span.spanContext().traceId);
-    assert.equal(record.context.span_id, span.spanContext().spanId);
-  }
-
   for (const name of [
+    "api",
+    "core",
+    "resources",
     "sdk-logs",
     "otlp-exporter-base",
     "otlp-transformer",
@@ -85,5 +74,82 @@ test("packaged CommonJS and TypeScript ESM consumers emit identical comment reco
     assert.equal(event.source.location.split(":")[0], path);
     assert.deepEqual(event.body, { characters: 128, mentions: 2 });
     assert.deepEqual(event.context, { user_id: "U7", post_id: "P42", comment_id: "C9" });
+  }
+});
+
+test("independent installations share late initialization, context and emitter lifecycle", async (t) => {
+  const lib = installation(t)("@monotelemetry/node");
+  const mtel = installation(t)("@monotelemetry/node");
+  assert.notEqual(mtel, lib);
+  const { event } = lib;
+  event("before.init");
+
+  const events = [];
+  const lifecycle = [];
+  const output = {
+    emit(record) {
+      events.push([record.name, record.context]);
+      event("recursive");
+    },
+    flush() {
+      lifecycle.push("flush");
+    },
+    shutdown() {
+      lifecycle.push("shutdown");
+    },
+  };
+  const sink = new lib.MultiSink(
+    new mtel.FilterSink(output, () => true),
+    new lib.NameFilterSink(output, () => false),
+  );
+  mtel.init({ source: {}, sink });
+  assert.throws(() => lib.init({ source: {} }), /already initialized/);
+
+  const other = [];
+  const local = lib.createEmitter({ source: {}, sink: (record) => other.push(record) });
+  const traceparent = "00-" + "a".repeat(32) + "-" + "b".repeat(16) + "-01";
+  await Promise.all([
+    mtel.propagation().receive({ baggage: "post_id=P1;tag", traceparent }).run(async () => {
+      await Promise.resolve();
+      assert.equal(lib.propagation().inject().get("traceparent"), traceparent);
+      assert.equal(lib.propagation().baggage(), "post_id=P1;tag");
+      event("comment.posted");
+    }),
+    lib.scope({ post_id: "P2" }).run(() =>
+      local.run(async () => {
+        await Promise.resolve();
+        mtel.event("comment.queued");
+      }),
+    ),
+  ]);
+  lib.event("after.scope");
+  assert.deepEqual(events, [["comment.posted", { post_id: "P1" }], ["after.scope", {}]]);
+  assert.equal(other.length, 1);
+  assert.equal(other[0].name, "comment.queued");
+  assert.deepEqual(other[0].context, { post_id: "P2" });
+  await lib.flush();
+  await mtel.shutdown();
+  assert.deepEqual(lifecycle, ["flush", "shutdown"]);
+});
+
+test("a later installation can supply OpenTelemetry to a native emitter", (t) => {
+  const mtel = installation(t)("@monotelemetry/node");
+  const load = installation(t, {
+    api: "@opentelemetry/api",
+    core: "@opentelemetry/core",
+    resources: "@opentelemetry/resources",
+  });
+  const { spanProcessor } = load("@monotelemetry/node/opentelemetry");
+  const records = [];
+  const sdk = mtel.createEmitter({ source: { service: "worker" }, sink: (r) => records.push(r) });
+  const provider = new TracerProvider({ spanProcessors: [spanProcessor(sdk)] });
+  t.after(() => provider.shutdown());
+  const span = provider.getTracer("jobs").startSpan("deliver");
+  span.addEvent("comment.sent");
+  span.end();
+  assert.equal(records.length, 3);
+  for (const record of records) {
+    assert.equal(record.context.trace_id, span.spanContext().traceId);
+    assert.equal(record.context.span_id, span.spanContext().spanId);
   }
 });

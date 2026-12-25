@@ -3,6 +3,7 @@ import type { SpanContext } from "@opentelemetry/api";
 import { context } from "./context.js";
 import type { Body, Event, Source, Value } from "./index.js";
 import type { Resource } from "@opentelemetry/resources";
+import type { Emitter } from "./runtime.js";
 import { suppressed, traceContext } from "./trace.js";
 
 export type NativeLogger = "pino" | "winston";
@@ -91,12 +92,6 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
 }
 
 export type Flush = () => Promise<void>;
-
-interface Emitter {
-  source: Source;
-  capture(record: Captured): void;
-  track(pending: Set<Flush>): void;
-}
 
 type WriteCallback = (error?: Error | null) => void;
 export type Entry = { emitter: Emitter; record: Captured };

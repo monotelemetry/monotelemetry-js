@@ -1,8 +1,8 @@
 import type { IncomingHttpHeaders } from "node:http";
 import { unescape } from "node:querystring";
 import { toUSVString } from "node:util";
-import { bind, context, metadata, remoteTrace, type Fields } from "./context.js";
-import { traceContext, type Remote } from "./trace.js";
+import { bind, context, metadata, remoteTrace, type Fields, type Remote } from "./context.js";
+import { traceContext } from "./trace.js";
 
 type Carrier = Headers | IncomingHttpHeaders;
 type Initial = ConstructorParameters<typeof Headers>[0];

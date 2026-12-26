@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { ROOT_CONTEXT, trace, type Context, type LoggerProvider } from "@opentelemetry/api";
 import type { Resource } from "@opentelemetry/resources";
-import type { NativeLogger } from "./adapters.js";
+import { pinoLevels, type NativeLogger } from "./adapters.js";
 import { reporting } from "./trace.js";
 import type { Event, Sink, Source, Value } from "./index.js";
 
@@ -29,15 +29,6 @@ const resourceNames = new Map([
   ["k8s_container", "k8s.container.name"],
   ["serviceNamespace", "service.namespace"],
   ["containerName", "container.name"],
-]);
-
-const pinoLevels = new Map([
-  [10, "trace"],
-  [20, "debug"],
-  [30, "info"],
-  [40, "warn"],
-  [50, "error"],
-  [60, "fatal"],
 ]);
 
 const pinoCustomSeverities = [2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15, 16, 18, 19, 20, 22, 23, 24];

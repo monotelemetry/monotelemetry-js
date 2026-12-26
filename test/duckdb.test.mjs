@@ -142,10 +142,10 @@ test("nested filters decide once and native errors remain queryable", async (t) 
   await query(connection, schema);
   let calls = 0;
   let evaluated = 0;
-  const sink = new mtel.NameFilterSink(new DuckDBSink(connection), () => calls++ % 2 === 0);
+  const sink = mtel.FilterSink.byName(new DuckDBSink(connection), () => calls++ % 2 === 0);
   const app = mtel.createEmitter({
     source: { service: "worker" },
-    sink: new mtel.MultiSink(new mtel.TraceIdSink(new mtel.FilterSink(sink, () => true))),
+    sink: new mtel.MultiSink(new mtel.TraceIdSink(mtel.FilterSink.byEvent(sink, () => true))),
   });
   const error = Object.assign(new TypeError("invalid input"), { code: "INVALID" });
   for (let index = 0; index < 6; ++index) {
@@ -233,7 +233,7 @@ test("closing a local emitter keeps a shared DuckDB sink open for the process", 
   mtel.init({ source: { service: "uploads" }, sink });
   const worker = mtel.createEmitter({
     source: { service: "indexer" },
-    sink: new mtel.MultiSink(new mtel.TraceIdSink(sink), new mtel.NameFilterSink(sink, () => false)),
+    sink: new mtel.MultiSink(new mtel.TraceIdSink(sink), mtel.FilterSink.byName(sink, () => false)),
   });
   mtel.event("file.uploaded");
   worker.event("file.indexed");

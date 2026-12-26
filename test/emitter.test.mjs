@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { captureDiagnostics } from "./diagnostics.mjs";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
@@ -50,6 +51,70 @@ test("a local emitter follows async work and restores the enclosing emitter", as
   ]);
 });
 
+test("emitter scopes save the current IDs and route later work to the chosen emitter", async (t) => {
+  const records = [];
+  const sink = { emit(row) { records.push([row.source.service, row.name, row.context]); } };
+  const worker = mtel.createEmitter({ source: { service: "worker" }, sink });
+  const caller = mtel.createEmitter({ source: { service: "caller" }, sink });
+  t.after(() => worker.shutdown());
+  t.after(() => caller.shutdown());
+
+  const wire = mtel.propagation();
+  const fields = { file_id: "F42" };
+  const incoming = wire.receive({ baggage: "project_id=P7;tag,file_id=F1;old" });
+  const [original, updated] = incoming.run(() => [
+    worker.scope(),
+    worker.scope(fields),
+  ]);
+  fields.file_id = "F99";
+
+  await caller.scope({ request_id: "R9" }).run(async () => {
+    assert.equal(original.run(() => wire.baggage()), "file_id=F1;old, project_id=P7;tag");
+    await assert.rejects(
+      updated.run(async () => {
+        await setImmediate();
+        assert.equal(wire.baggage(), "file_id=F42, project_id=P7;tag");
+        mtel.event("file.indexed");
+        caller.event("explicit");
+        throw new Error("stop");
+      }),
+      /stop/,
+    );
+    mtel.event("resumed");
+  });
+  original.run(() => mtel.event("original"));
+  assert.deepEqual(records, [
+    ["worker", "file.indexed", { project_id: "P7", file_id: "F42" }],
+    ["caller", "explicit", { project_id: "P7", file_id: "F42" }],
+    ["caller", "resumed", { request_id: "R9" }],
+    ["worker", "original", { project_id: "P7", file_id: "F1" }],
+  ]);
+});
+
+test("a field scope saves IDs while a runtime snapshot also saves the local emitter", (t) => {
+  const records = [];
+  const sink = { emit(row) { records.push([row.source.service, row.context]); } };
+  const uploader = mtel.createEmitter({ source: { service: "uploads" }, sink });
+  const indexer = mtel.createEmitter({ source: { service: "indexer" }, sink });
+  t.after(() => uploader.shutdown());
+  t.after(() => indexer.shutdown());
+
+  const [file, saved] = uploader.scope({ project_id: "P7" }).run(() => [
+    mtel.scope({ file_id: "F42" }),
+    AsyncLocalStorage.snapshot(),
+  ]);
+  indexer.scope({ project_id: "P8" }).run(() => {
+    file.run(() => mtel.event("file.opened"));
+    saved(() => mtel.event("file.uploaded"));
+    mtel.event("resumed");
+  });
+  assert.deepEqual(records, [
+    ["indexer", { project_id: "P7", file_id: "F42" }],
+    ["uploads", { project_id: "P7" }],
+    ["indexer", { project_id: "P8" }],
+  ]);
+});
+
 test("concurrent emitters isolate events, flush and shutdown", async () => {
   const tasks = ["one", "two"].map(async (service) => {
     const calls = [];
@@ -67,16 +132,14 @@ test("concurrent emitters isolate events, flush and shutdown", async () => {
         },
       },
     });
-    const file = mtel.scope({ file_id: service });
-    const result = await app.run(() =>
-      file.run(async () => {
-        await setImmediate();
-        mtel.event("uploaded");
-        await app.flush();
-        await app.shutdown();
-        return service;
-      }),
-    );
+    const file = app.scope({ file_id: service });
+    const result = await file.run(async () => {
+      await setImmediate();
+      mtel.event("uploaded");
+      await app.flush();
+      await app.shutdown();
+      return service;
+    });
     assert.deepEqual(calls, [service, "flush", "shutdown"]);
     return result;
   });
@@ -120,7 +183,7 @@ test("log streams use the active emitter and spans keep the one captured at star
 test("filters run at the right stage and fan-out isolates each branch", async () => {
   const received = [];
   const keep = (name) => name === "comment.posted";
-  const selected = new mtel.FilterSink(
+  const selected = mtel.FilterSink.byEvent(
     { emit(row) { received.push(row.name); } },
     (row) =>
       row.source.service === "comments" && row.context.user_id === "U7" && row.body.mentions === 1,
@@ -129,7 +192,7 @@ test("filters run at the right stage and fan-out isolates each branch", async ()
     source: { service: "comments" },
     sink: new mtel.MultiSink(
       new mtel.TraceIdSink(
-        new mtel.NameFilterSink({
+        mtel.FilterSink.byName({
           emit(row) {
             row.context.user_id = "other";
             row.body.mentions = 0;
@@ -137,8 +200,8 @@ test("filters run at the right stage and fan-out isolates each branch", async ()
           },
         }, keep),
       ),
-      new mtel.NameFilterSink(selected, keep),
-      new mtel.NameFilterSink(
+      mtel.FilterSink.byName(selected, keep),
+      mtel.FilterSink.byName(
         { emit(row) { received.push(row.name); } },
         (name) => name === "notification.sent",
       ),
@@ -159,32 +222,40 @@ test("filters run at the right stage and fan-out isolates each branch", async ()
   await app.shutdown();
 });
 
-test("all nested wrappers reject names before the caller location is captured", async () => {
+test("nested filters check the name once before building and filtering the event", async (t) => {
+  const calls = [];
   const sink = new mtel.TraceIdSink(
-    new mtel.FilterSink(
-      new mtel.NameFilterSink(
-        { emit() { assert.fail(); } },
-        () => false,
+    mtel.FilterSink.byEvent(
+      mtel.FilterSink.byName(
+        { emit(row) { calls.push(`emit ${row.name}`); } },
+        (name) => {
+          calls.push(`name ${name}`);
+          return name === "accepted";
+        },
       ),
-      () => assert.fail(),
+      (row) => {
+        calls.push(`event ${row.name}`);
+        return true;
+      },
     ),
   );
   const app = mtel.createEmitter({ source: {}, sink });
-  const original = Error.captureStackTrace;
-  try {
-    Error.captureStackTrace = () => {
-      throw new Error("stack inspected");
-    };
-    app.event("ignored");
-    await app.flush();
-  } finally {
-    Error.captureStackTrace = original;
-  }
+  t.mock.method(Error, "captureStackTrace", () => { calls.push("location"); });
+  app.event("ignored");
+  app.event("accepted");
+  await app.flush();
+  assert.deepEqual(calls, [
+    "name ignored",
+    "name accepted",
+    "location",
+    "event accepted",
+    "emit accepted",
+  ]);
 });
 
 test("checking a name cannot feed diagnostic events back to the same emitter", () => {
   const received = [];
-  const sink = new mtel.NameFilterSink(
+  const sink = mtel.FilterSink.byName(
     { emit(row) { received.push(row.name); } },
     (name) => {
       if (name !== "debug") app.event("debug");
@@ -201,10 +272,22 @@ test("obsolete output settings fail before recording events", () => {
   assert.throws(() => mtel.createEmitter({ source: {}, captureLocation: false }), /locations/);
 });
 
-test("only string values can be bound to a scope", () => {
+test("a local emitter requires a sink and leaves service unset unless supplied", async () => {
+  assert.throws(() => mtel.createEmitter({ source: {} }), /sink/);
+  const rows = [];
+  const app = mtel.createEmitter({ source: {}, sink: { emit(row) { rows.push(row); } } });
+  app.event("start");
+  await app.shutdown();
+  assert.equal(Object.hasOwn(rows[0].source, "service"), false);
+});
+
+test("only string values can be bound to a scope", async () => {
+  const app = mtel.createEmitter({ source: {}, sink: new mtel.TerminalSink() });
   for (const invalid of [null, 42, false, [], { key: 42 }, { key: false }]) {
     assert.throws(() => mtel.scope(invalid), TypeError);
+    assert.throws(() => app.scope(invalid), TypeError);
   }
+  await app.shutdown();
 });
 
 test("a broken name filter leaves native events, logs and spans available to other sinks", async (t) => {
@@ -213,7 +296,7 @@ test("a broken name filter leaves native events, logs and spans available to oth
   const app = mtel.createEmitter({
     source: { service: "comments" },
     sink: new mtel.MultiSink(
-      new mtel.NameFilterSink(
+      mtel.FilterSink.byName(
         { emit() {} },
         () => { throw new Error("invalid filter"); },
       ),
@@ -240,7 +323,7 @@ test("shutdown waits for rejected writes and isolates lifecycle failures", async
   const app = mtel.createEmitter({
     source: {},
     sink: new mtel.MultiSink(
-      new mtel.FilterSink(
+      mtel.FilterSink.byEvent(
         {
           async emit() {
             await setImmediate();
@@ -341,4 +424,19 @@ test("JSON values keep their wire representation across async sinks", async () =
       meta: { file_id: "F1" },
     });
   }
+});
+
+test("terminal keeps domain levels, escapes newlines and recognizes native log levels", async (t) => {
+  const lines = [];
+  t.mock.method(process.stderr, "write", (line) => { lines.push(line); return true; });
+  const sink = new mtel.TerminalSink({ color: false });
+  const app = mtel.createEmitter({ source: { service: "comments" }, sink });
+  app.scope({ post_id: "P42" }).run(() => app.event("comment.posted", { level: "user", note: "a\nb" }));
+  app.logStream().end('{"level":40,"msg":"late"}\n');
+  await app.shutdown();
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], / EVENT comment\.posted level="user" note="a\\nb" .* post_id="P42"\n$/);
+  assert.doesNotMatch(lines[0], /service=/);
+  assert.match(lines[1], / WARN  log msg="late"/);
+  assert.doesNotMatch(lines[1], /level=/);
 });

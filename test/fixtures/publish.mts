@@ -8,7 +8,7 @@ interface Deployment {
 }
 
 const source: Deployment = { service: "comments", node: { id: 5, regions: ["east"] } };
-mtel.init({ source });
+const app = mtel.init({ source, sink: new mtel.TerminalSink({ showSource: true }) });
 
 const records: mtel.Event[] = [];
 const worker = mtel.createEmitter({ source, sink: { emit(row) { records.push(row); } } });
@@ -28,13 +28,10 @@ async function send(id: string) {
   }
 }
 
-worker.run(() => {
-  for (const id of ["A", "B"]) {
-    mtel.scope({ request_id: id }).run(() => {
-      queue.push(AsyncLocalStorage.bind(() => send(id)));
-    });
-  }
-});
+for (const id of ["A", "B"]) {
+  const request = worker.scope({ request_id: id });
+  queue.push(() => request.run(() => send(id)));
+}
 await mtel.scope({ request_id: "A" }).run(drain);
 await worker.shutdown();
 assert.deepEqual(records.map((row) => [row.name, row.context]), [
@@ -67,5 +64,5 @@ function publish(mentions: number, error?: Error) {
 }
 
 const ids: Discussion = { user_id: "U7", post_id: "P42", comment_id: "C9" };
-mtel.scope(ids).run(() => publish(2));
-await mtel.shutdown();
+app.scope(ids).run(() => publish(2));
+await app.shutdown();

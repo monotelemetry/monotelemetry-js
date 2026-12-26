@@ -6,8 +6,8 @@ export { propagation, type PropagationOptions } from "./propagation.js";
 export type { SinkOptions } from "./batch.js";
 export {
   MultiSink,
-  NameFilterSink,
   FilterSink,
+  TerminalSink,
   TraceIdSink,
   type Sink,
 } from "./sinks.js";

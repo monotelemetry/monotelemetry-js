@@ -1,4 +1,5 @@
 import { types } from "node:util";
+import { pinoLevels } from "./adapters.js";
 import { remoteTrace } from "./context.js";
 import { warn } from "./diagnostics.js";
 import type { Event, Source } from "./index.js";
@@ -10,6 +11,54 @@ export interface Sink {
   emit(record: Event): void | Promise<void>;
   flush?(): void | Promise<void>;
   shutdown?(): void | Promise<void>;
+}
+
+const terminalColors = new Map([
+  ["ERROR", 31],
+  ["WARN", 33],
+  ["INFO", 32],
+  ["DEBUG", 35],
+  ["TRACE", 90],
+]);
+
+function terminalLabel(value: string) {
+  return JSON.stringify(value).slice(1, -1);
+}
+
+export class TerminalSink implements Sink {
+  readonly color: boolean;
+  readonly showSource: boolean;
+
+  constructor(options: { color?: boolean; showSource?: boolean } = {}) {
+    this.color = options.color ?? (process.stderr.isTTY === true && process.env.NO_COLOR === undefined);
+    this.showSource = options.showSource ?? false;
+  }
+
+  emit(record: Event) {
+    const native = reporting.getStore()?.native;
+    const level = native?.logger ? native.level ?? record.body.level : undefined;
+    const text = native?.logger === "pino" && typeof level === "number" ? pinoLevels.get(level) : level;
+    const label = typeof text === "string" && text ? terminalLabel(text.toUpperCase()) : "EVENT";
+    const tag = label.padEnd(5);
+    const parts = [
+      record.time,
+      this.color ? "\x1b[" + (terminalColors.get(label) ?? 36) + "m" + tag + "\x1b[0m" : tag,
+      terminalLabel(record.name),
+    ];
+    for (const [key, value] of Object.entries(record.body)) {
+      if (key === "level" && label !== "EVENT" && value === level) continue;
+      if (value !== undefined) parts.push(terminalLabel(key) + "=" + JSON.stringify(value));
+    }
+    for (const [key, value] of Object.entries(record.source)) {
+      if (this.showSource || key === "component" || key === "code_location") {
+        parts.push(terminalLabel(key) + "=" + JSON.stringify(value));
+      }
+    }
+    for (const [key, value] of Object.entries(record.context)) {
+      parts.push(terminalLabel(key) + "=" + JSON.stringify(value));
+    }
+    process.stderr.write(parts.join(" ") + "\n");
+  }
 }
 
 export function snapshot<T extends Event | Source>(value: T): T {
@@ -101,37 +150,38 @@ export class MultiSink extends Router {
   }
 }
 
-export class NameFilterSink extends Wrapper {
-  constructor(
-    sink: Sink,
-    private readonly accepts: (name: string) => boolean,
-  ) {
+type Filter =
+  | { by: "name"; accepts: (name: string) => boolean }
+  | { by: "event"; accepts: (event: Event) => boolean };
+
+export class FilterSink extends Wrapper {
+  static byName(sink: Sink, accepts: (name: string) => boolean): FilterSink {
+    return new FilterSink(sink, { by: "name", accepts });
+  }
+
+  static byEvent(sink: Sink, accepts: (event: Event) => boolean): FilterSink {
+    return new FilterSink(sink, { by: "event", accepts });
+  }
+
+  private constructor(sink: Sink, private readonly filter: Filter) {
     super(sink);
+    if (typeof filter?.accepts !== "function") {
+      throw new TypeError("Use FilterSink.byName or FilterSink.byEvent with a predicate");
+    }
   }
 
   override enabled(name: string): boolean {
-    return this.accepts(name) && super.enabled(name);
+    return (this.filter.by !== "name" || this.filter.accepts(name)) && super.enabled(name);
   }
 
   [prepare](name: string) {
-    return this.accepts(name) ? select(this.sink, name) : undefined;
-  }
-}
-
-export class FilterSink extends Wrapper {
-  constructor(
-    sink: Sink,
-    private readonly accepts: (event: Event) => boolean,
-  ) {
-    super(sink);
-  }
-
-  [prepare](name: string) {
+    const filter = this.filter;
+    if (filter.by === "name") return filter.accepts(name) ? select(this.sink, name) : undefined;
     const target = select(this.sink, name);
     if (!target) return;
     return {
-      emit: (record: Event) => {
-        if (this.accepts(record)) return target.emit(record);
+      emit(record: Event) {
+        if (filter.accepts(record)) return target.emit(record);
       },
     };
   }

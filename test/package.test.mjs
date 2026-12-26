@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -66,14 +66,20 @@ test("packaged CommonJS and TypeScript ESM consumers need no optional dependenci
     { cwd },
   );
   for (const path of ["publish.cjs", "publish.mjs"]) {
-    const event = JSON.parse(execFileSync(process.execPath, [path], { cwd }));
-    assert.equal(event.name, "comment.posted");
-    assert.equal(new Date(event.time).toISOString(), event.time);
-    assert.equal(event.source.service, "comments");
-    assert.equal(event.source.component, "publish");
-    assert.equal(event.source.code_location.split(":")[0], path);
-    assert.deepEqual(event.body, { characters: 128, mentions: 2 });
-    assert.deepEqual(event.context, { user_id: "U7", post_id: "P42", comment_id: "C9" });
+    const { status, stdout, stderr } = spawnSync(process.execPath, [path], { cwd, encoding: "utf8" });
+    assert.equal(status, 0, stderr);
+    assert.equal(stdout, "");
+    const [time, label, name, ...fields] = stderr.trim().split(" ");
+    assert.equal(new Date(time).toISOString(), time);
+    assert.equal(label, "EVENT");
+    assert.equal(name, "comment.posted");
+    assert.ok(fields.some((field) => field.startsWith('code_location="' + path + ":")));
+    for (const field of [
+      'service="comments"', 'component="publish"', "characters=128", "mentions=2",
+      'user_id="U7"', 'post_id="P42"', 'comment_id="C9"',
+    ]) {
+      assert.ok(fields.includes(field), stderr);
+    }
   }
 });
 
@@ -99,11 +105,13 @@ test("independent installations share late initialization, context and emitter l
     },
   };
   const sink = new lib.MultiSink(
-    new mtel.FilterSink(output, () => true),
-    new lib.NameFilterSink(output, () => false),
+    mtel.FilterSink.byEvent(output, () => true),
+    lib.FilterSink.byName(output, () => false),
   );
-  mtel.init({ source: {}, sink });
-  assert.throws(() => lib.init({ source: {} }), /already initialized/);
+  assert.throws(() => mtel.init("comments"), /sink/);
+  assert.throws(() => mtel.init({ source: {} }), /sink/);
+  const app = mtel.init("comments", sink);
+  assert.throws(() => lib.init({ source: {}, sink }), /already initialized/);
 
   const other = [];
   const local = lib.createEmitter({ source: {}, sink: { emit(record) { other.push(record); } } });
@@ -128,12 +136,15 @@ test("independent installations share late initialization, context and emitter l
   assert.equal(other[0].name, "comment.queued");
   assert.deepEqual(other[0].context, { post_id: "P2" });
   await local.run(async () => {
+    app.event("explicit.default");
     await lib.flush();
     await mtel.shutdown();
+    app.event("closed");
+    await app.shutdown();
     lib.event("still.local");
   });
   mtel.event("default.closed");
-  assert.deepEqual(events.map(([name]) => name), ["comment.posted", "after.scope"]);
+  assert.deepEqual(events.map(([name]) => name), ["comment.posted", "after.scope", "explicit.default"]);
   assert.deepEqual(other.map(({ name }) => name), ["comment.queued", "still.local"]);
   await local.shutdown();
   assert.deepEqual(lifecycle, ["flush", "shutdown"]);

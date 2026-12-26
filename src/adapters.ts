@@ -12,6 +12,15 @@ import { suppressed, traceContext } from "./trace.js";
 
 export type NativeLogger = "pino" | "winston";
 
+export const pinoLevels = new Map([
+  [10, "trace"],
+  [20, "debug"],
+  [30, "info"],
+  [40, "warn"],
+  [50, "error"],
+  [60, "fatal"],
+]);
+
 interface Scope {
   name: string;
   version?: string;

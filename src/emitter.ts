@@ -3,12 +3,12 @@ import type { Writable } from "node:stream";
 import { types } from "node:util";
 import { LogStream, type Captured, type Flush } from "./adapters.js";
 import { BatchSink } from "./batch.js";
-import { context } from "./context.js";
+import { context, scope } from "./context.js";
 import { warn } from "./diagnostics.js";
 import { caughtValue } from "./errors.js";
 import type { Body, Event, EventBody, Sink, Source, Value } from "./index.js";
 import { current, runtime, type Emit, type Emitter } from "./runtime.js";
-import { attach, checkSink, finish, select, snapshot } from "./sinks.js";
+import { attach, checkSink, finish, select, snapshot, TerminalSink } from "./sinks.js";
 import { deliver, reporting, traceContext, withSpan } from "./trace.js";
 
 type Data<T> = T extends Value ? T
@@ -25,14 +25,8 @@ type Input<T, Kind extends "source" | "body"> =
 
 export interface Options<T extends object = Source> {
   source: T & Input<T, "source">;
-  sink?: Sink;
+  sink: Sink;
 }
-
-const stdout: Sink = {
-  emit(record) {
-    process.stdout.write(JSON.stringify(record) + "\n");
-  },
-};
 
 function origin(source: Source, emit: Emit): Source {
   const caller: { stack?: string } = {};
@@ -66,7 +60,7 @@ function emitter<T extends object>(options: Options<T>): Emitter {
   if ("captureLocation" in options) {
     throw new TypeError("Source locations are recorded automatically");
   }
-  const { sink = stdout } = options;
+  const { sink } = options;
   checkSink(sink);
   const source = Object.freeze(snapshot((options.source ?? {}) as Source));
   const outputs = attach(sink);
@@ -79,7 +73,8 @@ function emitter<T extends object>(options: Options<T>): Emitter {
   }
 
   function write(sink: Sink, record: Event) {
-    const encodesImmediately = sink === stdout || sink.emit === BatchSink.prototype.emit;
+    const encodesImmediately =
+      sink.emit === TerminalSink.prototype.emit || sink.emit === BatchSink.prototype.emit;
     const result = sink.emit(encodesImmediately ? record : snapshot(record));
     if (!types.isPromise(result)) return;
     const pending = result.catch(failed).finally(() => pendingWrites.delete(pending));
@@ -176,8 +171,7 @@ function emitter<T extends object>(options: Options<T>): Emitter {
   };
 }
 
-export function createEmitter<T extends object>(options: Options<T>) {
-  const app = emitter(options);
+function handle(app: Emitter) {
   function emit<T extends object>(name: string, body?: T & Input<T, "body">) {
     app.emit(emit, name, body as EventBody);
   }
@@ -186,15 +180,35 @@ export function createEmitter<T extends object>(options: Options<T>) {
     run<T>(work: () => T): T {
       return runtime.local.run(app, work);
     },
+    scope<F extends object>(fields?: F & Record<keyof F, string>) {
+      const saved = scope(fields === undefined ? {} : fields);
+      return {
+        run<R>(work: () => R): R {
+          return runtime.local.run(app, saved.run<R>, work);
+        },
+      };
+    },
     flush: app.flush,
     shutdown: app.shutdown,
     logStream: (): Writable => new LogStream(() => app),
   };
 }
 
-export function init<T extends object>(options: Options<T>): void {
+export function createEmitter<T extends object>(options: Options<T>) {
+  return handle(emitter(options));
+}
+
+export function init(service: string, sink: Sink): ReturnType<typeof createEmitter>;
+export function init<T extends object>(options: Options<T>): ReturnType<typeof createEmitter>;
+export function init<T extends object>(options: Options<T> | string, sink?: Sink) {
   if (runtime.defaultEmitter) throw new Error("Default emitter already initialized");
-  runtime.defaultEmitter = emitter(options);
+  if (typeof options === "string") {
+    if (!sink) throw new TypeError("init(service, sink) requires a sink");
+    runtime.defaultEmitter = emitter({ source: { service: options }, sink });
+  } else {
+    runtime.defaultEmitter = emitter(options);
+  }
+  return handle(runtime.defaultEmitter);
 }
 
 export function event<T extends object>(name: string, body?: T & Input<T, "body">): void {

@@ -120,3 +120,52 @@ test("an HTTP relay forwards new keys and preserves local and explicit fields", 
   assert.deepEqual(await oversized.json(), { comment_id: "C1" });
   assert.deepEqual(events.at(-1).context, { comment_id: "C1" });
 });
+
+test("disconnects keep each HTTP request's IDs and local emitter", { timeout: 10000 }, async (t) => {
+  const rows = [];
+  const wire = mtel.propagation();
+  const request = wire.fetch();
+  const app = express();
+  const emitter = mtel.createEmitter({ source: {}, sink: { emit(row) { rows.push(row); } } });
+  const ids = ["R1", "R2"];
+  const closed = new Map(ids.map((id) => [id, Promise.withResolvers()]));
+  app.use(wire.middleware);
+  app.get("/:id", (req, res) => {
+    const { id } = req.params;
+    const removed = () => emitter.event("removed", { id });
+    res.once("close", removed);
+    res.off("close", removed);
+    res.on("close", () => emitter.event("request.closed", { id }));
+    emitter.run(() => mtel.scope({ file_id: "F" + id }).run(() => {
+      res.once("close", function () {
+        mtel.event("download.interrupted", { id, finished: this.writableFinished });
+        closed.get(id).resolve();
+      });
+    }));
+    res.write("started");
+  });
+  const server = app.listen(0, "127.0.0.1");
+  t.after(async () => {
+    server.close();
+    server.closeAllConnections();
+    await emitter.shutdown();
+  });
+  await once(server, "listening");
+  const base = "http://127.0.0.1:" + server.address().port;
+  await Promise.all(ids.map((id) => mtel.scope({ request_id: id }).run(async () => {
+    const controller = new AbortController();
+    const response = await request(base + "/" + id, { signal: controller.signal });
+    await response.body.getReader().read();
+    controller.abort();
+    await closed.get(id).promise;
+  })));
+  for (const id of ids) {
+    const events = rows.filter((row) => row.body.id === id);
+    assert.deepEqual(events.map((row) => row.name), ["request.closed", "download.interrupted"]);
+    assert.deepEqual(events[0].context, { request_id: id });
+    assert.deepEqual(events[1].context, { request_id: id, file_id: "F" + id });
+    assert.equal(events[1].body.finished, false);
+  }
+  assert.equal(rows.length, 2 * ids.length);
+  assert.deepEqual(mtel.context(), {});
+});

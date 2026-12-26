@@ -1,5 +1,6 @@
 import { collectorSink } from "./collector.mjs";
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -92,6 +93,48 @@ test("buffered logs keep the emitter, fields and active span from each write", (
     ["worker", "before", { job: "A" }],
     ["worker", "inside", { job: "A", trace_id: first.traceId, span_id: first.spanId }],
     ["audit", "other", { job: "B", trace_id: second.traceId, span_id: second.spanId }],
+  ]);
+});
+
+test("a queued failure and its Pino log keep the submitting request, not the caller", async (t) => {
+  const rows = [];
+  const app = mtel.createEmitter({
+    source: { service: "uploads" },
+    sink: { emit(row) { rows.push([row.name, row.context]); } },
+  });
+  t.after(() => app.shutdown());
+  const logger = pino({ base: null }, mtel.logStream());
+  const drain = app.run(() =>
+    AsyncLocalStorage.bind(async (job) => {
+      try {
+        await job();
+      } catch {
+        mtel.event("worker.failed");
+      }
+    }),
+  );
+  const job = app.run(() =>
+    mtel.scope({ file_id: "B" }).run(() =>
+      AsyncLocalStorage.bind(async () => {
+        try {
+          await Promise.reject(new Error("invalid file"));
+        } catch (error) {
+          logger.error(error);
+          mtel.event("upload.failed", { error });
+          throw error;
+        }
+      }),
+    ),
+  );
+  await mtel.scope({ file_id: "A" }).run(async () => {
+    await drain(job);
+    app.event("upload.resumed");
+  });
+  assert.deepEqual(rows, [
+    ["log", { file_id: "B" }],
+    ["upload.failed", { file_id: "B" }],
+    ["worker.failed", {}],
+    ["upload.resumed", { file_id: "A" }],
   ]);
 });
 

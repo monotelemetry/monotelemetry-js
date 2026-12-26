@@ -28,26 +28,29 @@ export function clientInterceptor(options?: PropagationOptions): Interceptor {
 
 export function serverInterceptor(options?: PropagationOptions): ServerInterceptor {
   const wire = propagation(options);
-  return (_, call) =>
-    new ServerInterceptingCall(call, {
-      start(next) {
-        let incoming = scope({});
-        next({
-          onReceiveMetadata(metadata, proceed) {
-            incoming = wire.receive({
-              baggage: metadata.get("baggage").join(","),
-              traceparent: metadata.get("traceparent").join(","),
-              tracestate: metadata.get("tracestate").join(","),
-            });
-            incoming.run(() => proceed(metadata));
-          },
-          onReceiveMessage(message, proceed) {
-            incoming.run(() => proceed(message));
-          },
-          onReceiveHalfClose(proceed) {
-            incoming.run(proceed);
-          },
-        });
-      },
-    });
+  class IncomingCall extends ServerInterceptingCall {
+    override start(listener: Parameters<ServerInterceptingCall["start"]>[0]) {
+      let incoming = scope({});
+      super.start({
+        onReceiveMetadata(metadata) {
+          incoming = wire.receive({
+            baggage: metadata.get("baggage").join(","),
+            traceparent: metadata.get("traceparent").join(","),
+            tracestate: metadata.get("tracestate").join(","),
+          });
+          incoming.run(() => listener.onReceiveMetadata(metadata));
+        },
+        onReceiveMessage(message) {
+          incoming.run(() => listener.onReceiveMessage(message));
+        },
+        onReceiveHalfClose() {
+          incoming.run(() => listener.onReceiveHalfClose());
+        },
+        onCancel() {
+          incoming.run(() => listener.onCancel());
+        },
+      });
+    }
+  }
+  return (_, call) => new IncomingCall(call);
 }

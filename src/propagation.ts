@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { EventEmitter } from "node:events";
 import type { IncomingHttpHeaders } from "node:http";
 import { unescape } from "node:querystring";
 import { toUSVString } from "node:util";
@@ -73,6 +75,39 @@ function remoteFrom(headers: Carrier): Remote | undefined {
   if (parent.slice(3, 35) === "0".repeat(32) || parent.slice(36, 52) === "0".repeat(16)) return;
   const raw = header(headers, "tracestate");
   return { parent, state: raw && validState(raw) ? raw : undefined };
+}
+
+const lifecycle = new Set(["aborted", "close", "error", "finish", "timeout"]);
+const tracked = new WeakSet<EventEmitter>();
+
+function bindLifecycle(stream: unknown) {
+  if (!(stream instanceof EventEmitter) || tracked.has(stream) || !Object.isExtensible(stream)) return;
+  tracked.add(stream);
+  const methods = ["on", "addListener", "once", "prependListener", "prependOnceListener"] as const;
+  const { on, prependListener } = stream;
+  for (const method of methods) {
+    const subscribe = stream[method];
+    const once = method === "once" || method === "prependOnceListener";
+    const add = method === "prependOnceListener" ? prependListener : on;
+    stream[method] = function (name, listener) {
+      if (typeof name !== "string" || !lifecycle.has(name) || typeof listener !== "function") {
+        return subscribe.call(this, name, listener);
+      }
+      const bound = AsyncLocalStorage.bind(listener);
+      if (!once) return subscribe.call(this, name, Object.assign(bound, { listener }));
+      const event: string = name;
+      const target = this;
+      let fired = false;
+      function handler(...args: unknown[]) {
+        if (fired) return;
+        fired = true;
+        target.removeListener(event, handler);
+        return bound.apply(target, args);
+      }
+      handler.listener = listener;
+      return add.call(this, name, handler);
+    };
+  }
 }
 
 export interface PropagationOptions {
@@ -173,7 +208,9 @@ export function propagation(options: PropagationOptions = {}) {
     extract,
     baggage,
     inject,
-    middleware(req: { headers: IncomingHttpHeaders }, _res: unknown, next: () => void) {
+    middleware(req: { headers: IncomingHttpHeaders }, res: unknown, next: () => void) {
+      bindLifecycle(req);
+      bindLifecycle(res);
       receive(req.headers).run(next);
     },
     fetch(client: typeof fetch = globalThis.fetch): typeof fetch {

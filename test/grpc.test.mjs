@@ -16,22 +16,9 @@ const method = {
   responseDeserialize: (value) => JSON.parse(value.toString()),
 };
 
-test("gRPC metadata follows unary and streaming handlers on a shared channel", async (t) => {
-  const definition = {
-    notify: method,
-    stream: { ...method, path: "/test.Delivery/Stream", requestStream: true, responseStream: true },
-  };
+async function connect(t, definition, handlers) {
   const service = new grpc.Server({ interceptors: [serverInterceptor()] });
-  service.addService(definition, {
-    async notify(call, done) {
-      await setImmediate();
-      done(null, { ctx: mtel.context(), body: call.request });
-    },
-    stream(call) {
-      call.on("data", (msg) => call.write({ ctx: mtel.context(), body: msg }));
-      call.on("end", () => call.end());
-    },
-  });
+  service.addService(definition, handlers);
   const port = await new Promise((resolve, reject) =>
     service.bindAsync("127.0.0.1:0", grpc.ServerCredentials.createInsecure(), (error, p) =>
       error ? reject(error) : resolve(p),
@@ -44,6 +31,24 @@ test("gRPC metadata follows unary and streaming handlers on a shared channel", a
   t.after(() => {
     client.close();
     service.forceShutdown();
+  });
+  return client;
+}
+
+test("gRPC metadata follows unary and streaming handlers on a shared channel", async (t) => {
+  const definition = {
+    notify: method,
+    stream: { ...method, path: "/test.Delivery/Stream", requestStream: true, responseStream: true },
+  };
+  const client = await connect(t, definition, {
+    async notify(call, done) {
+      await setImmediate();
+      done(null, { ctx: mtel.context(), body: call.request });
+    },
+    stream(call) {
+      call.on("data", (msg) => call.write({ ctx: mtel.context(), body: msg }));
+      call.on("end", () => call.end());
+    },
   });
   const metadata = new grpc.Metadata();
   metadata.set("baggage", "foreign=ok");
@@ -76,4 +81,33 @@ test("gRPC metadata follows unary and streaming handlers on a shared channel", a
   );
   assert.deepEqual(metadata.get("baggage"), ["foreign=ok"]);
   assert.deepEqual((await send()).ctx, { foreign: "ok" });
+});
+
+test("cancelled gRPC calls retain the IDs received on their own stream", { timeout: 10000 }, async (t) => {
+  const rows = [];
+  const emitter = mtel.createEmitter({ source: {}, sink: { emit(row) { rows.push(row); } } });
+  const ids = ["R1", "R2"];
+  const cancelled = new Map(ids.map((id) => [id, Promise.withResolvers()]));
+  t.after(() => emitter.shutdown());
+  const client = await connect(t, { notify: method }, {
+    notify(call) {
+      const { id } = call.request;
+      call.once("cancelled", () => {
+        emitter.event("delivery.cancelled", { id });
+        cancelled.get(id).resolve();
+      });
+      call.sendMetadata(new grpc.Metadata());
+    },
+  });
+  await Promise.all(ids.map((id) => mtel.scope({ request_id: id }).run(async () => {
+    const result = Promise.withResolvers();
+    const call = client.notify({ id }, result.resolve);
+    await once(call, "metadata");
+    call.cancel();
+    assert.equal((await result.promise).code, grpc.status.CANCELLED);
+    await cancelled.get(id).promise;
+  })));
+  assert.equal(rows.length, ids.length);
+  for (const row of rows) assert.deepEqual(row.context, { request_id: row.body.id });
+  assert.deepEqual(mtel.context(), {});
 });

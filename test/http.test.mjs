@@ -8,7 +8,7 @@ test("Express and fetch carry all eligible context across concurrent requests", 
   const events = [];
   const emitter = mtel.createEmitter({
     source: { service: "notifications" },
-    sink: (e) => events.push(e),
+    sink: { emit(e) { events.push(e); } },
   });
   const wire = mtel.propagation();
   const app = express();
@@ -55,7 +55,7 @@ test("an HTTP relay forwards new keys and preserves local and explicit fields", 
   const events = [];
   const emitter = mtel.createEmitter({
     source: { service: "comments" },
-    sink: (event) => events.push(event),
+    sink: { emit(event) { events.push(event); } },
   });
   const reserved = ["traceId", "spanId", "traceFlags", "trace_id", "span_id", "trace_flags"];
   const accept = mtel.propagation();

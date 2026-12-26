@@ -100,7 +100,7 @@ test("a full database queue drops the newest event without blocking a second sin
   await query(connection, schema);
   const app = mtel.createEmitter({
     source: { service: "comments" },
-    sink: new mtel.MultiSink(new DuckDBSink(connection), (record) => received.push(record.name)),
+    sink: new mtel.MultiSink(new DuckDBSink(connection), { emit(record) { received.push(record.name); } }),
   });
   const body = { recipients: ["U1"] };
   app.event("first", body);

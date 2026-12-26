@@ -3,12 +3,12 @@ import type { Writable } from "node:stream";
 import { types } from "node:util";
 import { LogStream, type Captured, type Flush } from "./adapters.js";
 import { context } from "./context.js";
-import type { Body, Event, EventBody, Options, Output, Source, Value } from "./index.js";
+import type { Body, Event, EventBody, Options, Sink, Source, Value } from "./index.js";
 import { current, runtime, type Emit, type Emitter } from "./runtime.js";
-import { finish, select, write } from "./sinks.js";
+import { checkSink, finish, select } from "./sinks.js";
 import { deliver, reporting, traceContext, withSpan } from "./trace.js";
 
-const stdout: Output = {
+const stdout: Sink = {
   emit(record) {
     process.stdout.write(JSON.stringify(record) + "\n");
   },
@@ -55,7 +55,8 @@ function emitter(options: Options): Emitter {
   if ("captureLocation" in options) {
     throw new TypeError("Source locations are recorded automatically");
   }
-  const { sink } = options;
+  const { sink = stdout } = options;
+  checkSink(sink);
   const source = Object.freeze(structuredClone(options.source));
   const processors = new Set<Set<Flush>>();
   const pendingWrites = new Set<Promise<void>>();
@@ -68,15 +69,15 @@ function emitter(options: Options): Emitter {
     failures += error instanceof AggregateError ? error.errors.length || 1 : 1;
   }
 
-  function trackWrite(write: Promise<unknown>) {
-    const pending = write.then(() => undefined, failed).finally(() => pendingWrites.delete(pending));
+  function write(sink: Sink, record: Event) {
+    const result = sink.emit(structuredClone(record));
+    if (!types.isPromise(result)) return;
+    const pending = result.catch(failed).finally(() => pendingWrites.delete(pending));
     pendingWrites.add(pending);
   }
 
-  function destination(name: string): Output | undefined {
+  function destination(name: string): Sink | undefined {
     if (closing || reporting.getStore()) return;
-    if (!sink) return stdout;
-    if (typeof sink === "function") return sink;
     return reporting.run({}, () => select(sink, name));
   }
 
@@ -90,7 +91,7 @@ function emitter(options: Options): Emitter {
     failures = 0;
     firstFailure = undefined;
     try {
-      if (sink) await deliver(() => finish(sink, action));
+      await deliver(() => finish(sink, action));
     } catch (error) {
       if (failure) throw new AggregateError([failure, error], "MonoTelemetry delivery failed");
       throw error;
@@ -115,7 +116,7 @@ function emitter(options: Options): Emitter {
             source: origin(source, caller),
             context: context(),
           }),
-        { span: traceContext(), trackWrite },
+        { span: traceContext() },
       );
     } catch (error) {
       failed(error);
@@ -158,7 +159,7 @@ function emitter(options: Options): Emitter {
               source: origin,
               context: record.context,
             }),
-          { span: trace, native, trackWrite },
+          { span: trace, native },
         );
       } catch (error) {
         failed(error);

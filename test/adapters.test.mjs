@@ -63,7 +63,7 @@ test("buffered logs keep the emitter, fields and active span from each write", (
   const app = (service) =>
     mtel.createEmitter({
       source: { service },
-      sink: (r) => records.push([r.source.service, r.body.msg, r.context]),
+      sink: { emit(r) { records.push([r.source.service, r.body.msg, r.context]); } },
     });
   const worker = app("worker");
   const audit = app("audit");
@@ -184,12 +184,14 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
   const output = collectorSink(t, endpoint);
   mtel.init({
     source: { service: "comments" },
-    sink: new mtel.MultiSink(output.sink, (record) => {
-      records.push(record);
-      if (records.length <= 2) {
-        logger.info("writing to sink");
-        mtel.event("sink.writing");
-      }
+    sink: new mtel.MultiSink(output.sink, {
+      emit(record) {
+        records.push(record);
+        if (records.length <= 2) {
+          logger.info("writing to sink");
+          mtel.event("sink.writing");
+        }
+      },
     }),
   });
   const logger = pino(
@@ -368,7 +370,7 @@ test("only captured logs export severity and message fields", async (t) => {
   const output = collectorSink(t, endpoint);
   const sdk = mtel.createEmitter({
     source: { service: "comments", component: "pino" },
-    sink: new mtel.MultiSink(output.sink, (event) => records.push(event)),
+    sink: new mtel.MultiSink(output.sink, { emit(event) { records.push(event); } }),
   });
   const logger = pino({ level: "trace", base: null, customLevels: { audit: 55 } }, sdk.logStream());
   const win = winston.createLogger({
@@ -497,7 +499,7 @@ test("Pino and Winston keep exception details without inferring failures from lo
   const output = collectorSink(t, endpoint);
   const sdk = mtel.createEmitter({
     source: { service: "posts" },
-    sink: new mtel.MultiSink(output.sink, (event) => records.push(event)),
+    sink: new mtel.MultiSink(output.sink, { emit(event) { records.push(event); } }),
   });
   const logger = pino({ name: "api", base: {} }, sdk.logStream());
   const win = winston.createLogger({
@@ -583,7 +585,7 @@ test("captured logs share field paths before and after OTLP projection", async (
   const output = collectorSink(t, endpoint);
   const sdk = mtel.createEmitter({
     source: { service: "files", instanceId: "worker-7" },
-    sink: new mtel.MultiSink(output.sink, (event) => records.push(event)),
+    sink: new mtel.MultiSink(output.sink, { emit(event) { records.push(event); } }),
   });
   const stream = sdk.logStream();
   const logger = pino({ name: "store" }, stream);
@@ -661,7 +663,7 @@ test("Winston metadata leaves explicit error and level fields in place", async (
   const output = collectorSink(t, endpoint);
   const sdk = mtel.createEmitter({
     source: { component: "worker" },
-    sink: new mtel.MultiSink(output.sink, (event) => records.push(event)),
+    sink: new mtel.MultiSink(output.sink, { emit(event) { records.push(event); } }),
   });
   const logger = winston.createLogger({
     format: winston.format((info) => {
@@ -698,7 +700,7 @@ test("Pino preserves process fields that disagree with the configured resource",
       serviceNamespace: "media",
       containerName: "files-1",
     },
-    sink: new mtel.MultiSink(output.sink, (event) => records.push(event)),
+    sink: new mtel.MultiSink(output.sink, { emit(event) { records.push(event); } }),
   });
   pino({ name: "logger", base: { pid: 99, hostname: "remote" } }, sdk.logStream()).warn("slow");
   await sdk.shutdown();
@@ -730,7 +732,7 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
       "process.pid": "42",
       host: "fallback",
     },
-    sink: new mtel.MultiSink(output.sink, (e) => records.push(e)),
+    sink: new mtel.MultiSink(output.sink, { emit(e) { records.push(e); } }),
   });
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   const resource = resourceFromAttributes(
@@ -909,7 +911,7 @@ test("TraceIdSink keeps the captured span's trace even before activation", async
   const records = [];
   const app = mtel.createEmitter({
     source: { service: "comments" },
-    sink: new mtel.TraceIdSink((record) => records.push(record)),
+    sink: new mtel.TraceIdSink({ emit(record) { records.push(record); } }),
   });
   const provider = new TracerProvider({ spanProcessors: [spanProcessor(app)] });
   const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
@@ -934,7 +936,7 @@ test("TraceIdSink keeps the captured span's trace even before activation", async
 
 test("piped Pino logs survive coalesced lines, partial UTF-8 and changes of scope", async () => {
   const records = [];
-  const app = mtel.createEmitter({ source: {}, sink: (record) => records.push(record) });
+  const app = mtel.createEmitter({ source: {}, sink: { emit(record) { records.push(record); } } });
   const stream = mtel.logStream();
   const lines = [];
   const logger = pino({ base: null }, { write: (line) => lines.push(line) });

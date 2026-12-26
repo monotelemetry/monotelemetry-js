@@ -106,7 +106,7 @@ test("independent installations share late initialization, context and emitter l
   assert.throws(() => lib.init({ source: {} }), /already initialized/);
 
   const other = [];
-  const local = lib.createEmitter({ source: {}, sink: (record) => other.push(record) });
+  const local = lib.createEmitter({ source: {}, sink: { emit(record) { other.push(record); } } });
   const traceparent = "00-" + "a".repeat(32) + "-" + "b".repeat(16) + "-01";
   await Promise.all([
     mtel.propagation().receive({ baggage: "post_id=P1;tag", traceparent }).run(async () => {
@@ -141,7 +141,7 @@ test("a later installation can supply OpenTelemetry to a native emitter", (t) =>
   });
   const { spanProcessor } = load("@monotelemetry/node/opentelemetry");
   const records = [];
-  const sdk = mtel.createEmitter({ source: { service: "worker" }, sink: (r) => records.push(r) });
+  const sdk = mtel.createEmitter({ source: { service: "worker" }, sink: { emit(r) { records.push(r); } } });
   const provider = new TracerProvider({ spanProcessors: [spanProcessor(sdk)] });
   t.after(() => provider.shutdown());
   const span = provider.getTracer("jobs").startSpan("deliver");

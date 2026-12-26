@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { SpanContext } from "@opentelemetry/api";
 import type { Captured, Flush, NativeRecord } from "./adapters.js";
 import type { Fields, Remote } from "./context.js";
-import type { EventBody, Output, Source } from "./index.js";
+import type { EventBody, Sink, Source } from "./index.js";
 
 interface Bindings {
   fields: Fields;
@@ -13,7 +13,6 @@ interface Bindings {
 export interface Origin {
   span?: SpanContext;
   native?: NativeRecord;
-  trackWrite?: (write: Promise<unknown>) => void;
 }
 
 export type Emit = (name: string, body?: EventBody) => void;
@@ -32,7 +31,7 @@ interface Runtime {
   reporting: AsyncLocalStorage<Origin>;
   local: AsyncLocalStorage<Emitter>;
   defaultEmitter?: Emitter;
-  children: WeakMap<object, readonly Output[]>;
+  children: WeakMap<object, readonly Sink[]>;
   api?: () => typeof import("@opentelemetry/api");
   core?: () => typeof import("@opentelemetry/core");
 }
@@ -44,7 +43,7 @@ export const runtime: Runtime = (host[key] ??= {
   active: new AsyncLocalStorage<Bindings>(),
   reporting: new AsyncLocalStorage<Origin>(),
   local: new AsyncLocalStorage<Emitter>(),
-  children: new WeakMap<object, readonly Output[]>(),
+  children: new WeakMap<object, readonly Sink[]>(),
 });
 
 export function current() {

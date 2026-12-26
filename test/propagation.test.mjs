@@ -11,8 +11,8 @@ test("request scopes relay trace headers without persisting them", async () => {
   const recorded = [];
   const wire = mtel.propagation();
   const source = { service: "comments" };
-  const a = mtel.createEmitter({ source, sink: (row) => plain.push(row) });
-  const b = mtel.createEmitter({ source, sink: new mtel.TraceIdSink((row) => recorded.push(row)) });
+  const a = mtel.createEmitter({ source, sink: { emit(row) { plain.push(row); } } });
+  const b = mtel.createEmitter({ source, sink: new mtel.TraceIdSink({ emit(row) { recorded.push(row); } }) });
   await Promise.all(
     ["1234", "abcd"].map((post) => {
       const traceparent = parent.replace("4bf9", post);
@@ -57,7 +57,7 @@ test("invalid headers don't become parents, and explicit IDs win", () => {
   wire.receive({ traceparent: parent, tracestate: "k=1,k=2" }).run(() => {
     assert.deepEqual(Object.fromEntries(wire.inject()), { traceparent: parent });
     const records = [];
-    const sink = new mtel.TraceIdSink((event) => records.push(event));
+    const sink = new mtel.TraceIdSink({ emit(event) { records.push(event); } });
     const app = mtel.createEmitter({ source: {}, sink });
     mtel.scope({ trace_id: "own" }).run(() => app.event("explicit"));
     assert.deepEqual(records[0].context, { trace_id: "own" });
@@ -115,7 +115,7 @@ test("baggage properties follow inherited fields only", async () => {
   const baggage = "post_id=P42;origin=edge;flag;tag=a%3Bb;tag=,user_id=U7;vendor=a=b";
   const fields = { post_id: "P42", user_id: "U7" };
   const rows = [];
-  const app = mtel.createEmitter({ source: { service: "comments" }, sink: (row) => rows.push(row) });
+  const app = mtel.createEmitter({ source: { service: "comments" }, sink: { emit(row) { rows.push(row); } } });
   assert.deepEqual(p.extract({ baggage }), fields);
   await p.receive({ baggage }).run(async () => {
     assert.deepEqual(mtel.context(), fields);

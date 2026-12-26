@@ -1,5 +1,5 @@
 import type { Fields } from "./context.js";
-import type { Output } from "./sinks.js";
+import type { Sink } from "./sinks.js";
 
 export { context, scope, type Fields } from "./context.js";
 export { createEmitter, event, flush, init, logStream, shutdown } from "./emitter.js";
@@ -11,7 +11,6 @@ export {
   FilterSink,
   TraceIdSink,
   type Sink,
-  type Output,
 } from "./sinks.js";
 
 export type Value = string | number | boolean | null | undefined | readonly Value[] | Body;
@@ -30,5 +29,5 @@ export interface Event {
 
 export interface Options {
   source: Source;
-  sink?: Output;
+  sink?: Sink;
 }

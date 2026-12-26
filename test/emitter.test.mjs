@@ -9,11 +9,13 @@ test("a local emitter follows async work and restores the enclosing emitter", as
   const records = [];
   const options = (service) => ({
     source: { service },
-    sink(record) {
-      assert.equal(record.source.service, service);
-      assert.match(record.source.location, /^emitter\.test\.mjs:\d+$/);
-      records.push([service, record.name, record.context]);
-      mtel.event("recursive");
+    sink: {
+      emit(record) {
+        assert.equal(record.source.service, service);
+        assert.match(record.source.location, /^emitter\.test\.mjs:\d+$/);
+        records.push([service, record.name, record.context]);
+        mtel.event("recursive");
+      },
     },
   });
   const worker = mtel.createEmitter(options("worker"));
@@ -83,8 +85,8 @@ test("concurrent emitters isolate events, flush and shutdown", async () => {
 test("log streams use the active emitter and spans keep the one captured at start", async (t) => {
   const local = [];
   const other = [];
-  const worker = mtel.createEmitter({ source: { service: "worker" }, sink: (r) => local.push(r) });
-  const audit = mtel.createEmitter({ source: { service: "audit" }, sink: (r) => other.push(r) });
+  const worker = mtel.createEmitter({ source: { service: "worker" }, sink: { emit(r) { local.push(r); } } });
+  const audit = mtel.createEmitter({ source: { service: "audit" }, sink: { emit(r) { other.push(r); } } });
   const stream = mtel.logStream();
   const provider = new TracerProvider({ spanProcessors: [spanProcessor()] });
   t.after(() => provider.shutdown());
@@ -118,7 +120,7 @@ test("filters run at the right stage and fan-out isolates each branch", async ()
   const received = [];
   const keep = (name) => name === "comment.posted";
   const selected = new mtel.FilterSink(
-    (row) => received.push(row.name),
+    { emit(row) { received.push(row.name); } },
     (row) =>
       row.source.service === "comments" && row.context.user_id === "U7" && row.body.mentions === 1,
   );
@@ -126,15 +128,17 @@ test("filters run at the right stage and fan-out isolates each branch", async ()
     source: { service: "comments" },
     sink: new mtel.MultiSink(
       new mtel.TraceIdSink(
-        new mtel.NameFilterSink((row) => {
-          row.context.user_id = "other";
-          row.body.mentions = 0;
-          throw new Error("failed");
+        new mtel.NameFilterSink({
+          emit(row) {
+            row.context.user_id = "other";
+            row.body.mentions = 0;
+            throw new Error("failed");
+          },
         }, keep),
       ),
       new mtel.NameFilterSink(selected, keep),
       new mtel.NameFilterSink(
-        (row) => received.push(row.name),
+        { emit(row) { received.push(row.name); } },
         (name) => name === "notification.sent",
       ),
     ),
@@ -161,7 +165,7 @@ test("all nested wrappers reject names before the caller location is captured", 
   const sink = new mtel.TraceIdSink(
     new mtel.FilterSink(
       new mtel.NameFilterSink(
-        () => assert.fail(),
+        { emit() { assert.fail(); } },
         () => false,
       ),
       () => assert.fail(),
@@ -183,7 +187,7 @@ test("all nested wrappers reject names before the caller location is captured", 
 test("checking a name cannot feed diagnostic events back to the same emitter", () => {
   const received = [];
   const sink = new mtel.NameFilterSink(
-    (row) => received.push(row.name),
+    { emit(row) { received.push(row.name); } },
     (name) => {
       if (name !== "debug") app.event("debug");
       return true;
@@ -211,10 +215,10 @@ test("a broken name filter leaves native events, logs and spans available to oth
     source: { service: "comments" },
     sink: new mtel.MultiSink(
       new mtel.NameFilterSink(
-        () => {},
+        { emit() {} },
         () => { throw new Error("invalid filter"); },
       ),
-      (record) => seen.push(record.name),
+      { emit(record) { seen.push(record.name); } },
     ),
   });
   const processor = spanProcessor(app);
@@ -236,10 +240,12 @@ test("shutdown waits for rejected writes and reports lifecycle failures separate
     source: {},
     sink: new mtel.MultiSink(
       new mtel.FilterSink(
-        async () => {
-          await setImmediate();
-          calls.push("write");
-          throw new Error("unavailable");
+        {
+          async emit() {
+            await setImmediate();
+            calls.push("write");
+            throw new Error("unavailable");
+          },
         },
         () => true,
       ),
@@ -270,9 +276,28 @@ test("sync and async outputs count failed writes the same way", async () => {
     () => { throw new Error("offline"); },
     async () => { throw new Error("offline"); },
   ]) {
-    const app = mtel.createEmitter({ source: {}, sink: new mtel.MultiSink(output, output) });
+    const app = mtel.createEmitter({ source: {}, sink: new mtel.MultiSink({ emit: output }, { emit: output }) });
     app.event("comment.posted");
     await assert.rejects(app.flush(), /failures: 2/);
     await app.shutdown();
   }
+});
+
+test("asynchronous sinks see the same event snapshot alone and in a group", async () => {
+  const seen = [];
+  const output = {
+    async emit(record) {
+      await setImmediate();
+      seen.push(record.body.file.id);
+    },
+  };
+  for (const sink of [output, new mtel.MultiSink(output, output)]) {
+    const app = mtel.createEmitter({ source: {}, sink });
+    const file = { id: "F1" };
+    app.event("file.uploaded", { file });
+    file.id = "F2";
+    await app.shutdown();
+  }
+  assert.deepEqual(seen, ["F1", "F1", "F1"]);
+  assert.throws(() => mtel.createEmitter({ source: {}, sink: () => {} }), /emit/);
 });

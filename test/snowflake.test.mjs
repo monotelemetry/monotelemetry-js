@@ -99,7 +99,7 @@ test("Snowflake binds typed event batches and leaves the caller's session open",
   fail = true;
   sink.emit({ ...event, name: "before.setup" });
   await assert.rejects(sink.flush(), {
-    message: "SnowflakeSink write failed (1 failed, 0 dropped)",
+    message: "SnowflakeSink write failed: 1 unconfirmed",
   });
   assert.equal(queries.length, 2);
   assert.equal(queries[1].sqlText, queries[0].sqlText);

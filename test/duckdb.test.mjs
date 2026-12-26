@@ -38,7 +38,7 @@ test("DuckDB writes scoped events and nested values only after the table exists"
     sink: new DuckDBSink(connection),
   });
   sdk.event("before.setup");
-  await assert.rejects(sdk.flush(), { message: "DuckDBSink write failed (1 failed, 0 dropped)" });
+  await assert.rejects(sdk.flush(), { message: "DuckDBSink write failed: 1 unconfirmed" });
   await query(connection, schema);
 
   const body = { mentions: 2, items: [true, null, 0.125, { text: "O'Brien 的评论" }] };
@@ -107,7 +107,7 @@ test("a full database queue drops the newest event without blocking a second sin
   body.recipients.push("U2");
   for (let i = 1; i < 2048; ++i) app.event("queued");
   app.event("dropped");
-  await assert.rejects(app.flush(), /1 dropped/);
+  await assert.rejects(app.flush(), /1 dropped because the queue was full/);
   assert.equal(received.length, 2049);
   assert.equal(received.at(-1), "dropped");
   app.event("recovered");

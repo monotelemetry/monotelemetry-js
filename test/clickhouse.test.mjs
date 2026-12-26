@@ -172,3 +172,19 @@ test(
     assert.deepEqual(await totals.json(), [{ mentions: 2 }]);
   },
 );
+
+test("a flush reports both rejected events and timeouts without logging the payload", async () => {
+  const sink = new ClickHouseSink({
+    async exec() {
+      throw Object.assign(new Error("private address"), { code: "ETIMEDOUT" });
+    },
+  });
+  const app = createEmitter({ source, sink });
+  app.event("invalid", { value: 1n });
+  app.event("posted");
+  await assert.rejects(app.flush(), {
+    message: "ClickHouseSink write failed: 1 invalid or oversized, 1 unconfirmed after timeout",
+  });
+  await app.flush();
+  await app.shutdown();
+});

@@ -44,7 +44,7 @@ test("PostgreSQL round trip and failed flush", { skip: !connectionString }, asyn
   emitter.event("index.started");
   emitter.event("index.raw", { files: ["a\0b"] });
   emitter.event("index.finished", { text: "\\u0000" });
-  await assert.rejects(emitter.flush(), /0 failed, 1 dropped/);
+  await assert.rejects(emitter.flush(), /1 invalid or oversized/);
   const indexed = await client.query("SELECT name, body FROM events WHERE name LIKE 'index.%' ORDER BY name");
   assert.deepEqual(indexed.rows, [
     { name: "index.finished", body: { text: "\\u0000" } },

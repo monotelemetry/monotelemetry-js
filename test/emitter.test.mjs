@@ -264,3 +264,15 @@ test("shutdown waits for rejected writes and reports lifecycle failures separate
   );
   assert.deepEqual(calls, ["sibling", "write", "flush", "shutdown"]);
 });
+
+test("sync and async outputs count failed writes the same way", async () => {
+  for (const output of [
+    () => { throw new Error("offline"); },
+    async () => { throw new Error("offline"); },
+  ]) {
+    const app = mtel.createEmitter({ source: {}, sink: new mtel.MultiSink(output, output) });
+    app.event("comment.posted");
+    await assert.rejects(app.flush(), /failures: 2/);
+    await app.shutdown();
+  }
+});

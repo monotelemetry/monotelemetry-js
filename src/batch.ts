@@ -32,7 +32,7 @@ export class BatchSink implements Sink {
   #pending = 0;
   #timer?: NodeJS.Timeout;
   #writes = Promise.resolve();
-  #loss = { failed: 0, dropped: 0 };
+  #loss = { failed: 0, timedOut: 0, rejected: 0, overflow: 0 };
   #shutdown?: Promise<void>;
 
   protected constructor(
@@ -46,7 +46,7 @@ export class BatchSink implements Sink {
   emit(record: Event): void {
     if (this.#shutdown) return;
     if (this.#pending >= maxQueueSize) {
-      this.#loss.dropped++;
+      this.#loss.overflow++;
       return;
     }
     let row, bytes;
@@ -60,11 +60,15 @@ export class BatchSink implements Sink {
       });
       bytes = Buffer.byteLength(row) + 1;
     } catch {
-      this.#loss.dropped++;
+      this.#loss.rejected++;
       return;
     }
-    if (this.#pendingBytes + bytes > maxBufferedBytes || (this.#accepts && !this.#accepts(row))) {
-      this.#loss.dropped++;
+    if (bytes > maxBufferedBytes || (this.#accepts && !this.#accepts(row))) {
+      this.#loss.rejected++;
+      return;
+    }
+    if (this.#pendingBytes + bytes > maxBufferedBytes) {
+      this.#loss.overflow++;
       return;
     }
     this.#batch.push(row);
@@ -89,8 +93,15 @@ export class BatchSink implements Sink {
     this.#writes = this.#writes.then(async () => {
       try {
         await deliver(() => this.#write(batch));
-      } catch {
-        loss.failed += batch.length;
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          (error.name === "TimeoutError" || ("code" in error && error.code === "ETIMEDOUT"))
+        ) {
+          loss.timedOut += batch.length;
+        } else {
+          loss.failed += batch.length;
+        }
       } finally {
         this.#pending -= batch.length;
         this.#pendingBytes -= bytes;
@@ -102,12 +113,15 @@ export class BatchSink implements Sink {
     if (this.#shutdown) return this.#shutdown;
     if (this.#batch.length) this.#dispatch();
     const loss = this.#loss;
-    this.#loss = { failed: 0, dropped: 0 };
+    this.#loss = { failed: 0, timedOut: 0, rejected: 0, overflow: 0 };
     await this.#writes;
-    if (loss.failed || loss.dropped) {
-      throw new Error(
-        `${this.constructor.name} write failed (${loss.failed} failed, ${loss.dropped} dropped)`,
-      );
+    const reasons = [];
+    if (loss.rejected) reasons.push(`${loss.rejected} invalid or oversized`);
+    if (loss.overflow) reasons.push(`${loss.overflow} dropped because the queue was full`);
+    if (loss.timedOut) reasons.push(`${loss.timedOut} unconfirmed after timeout`);
+    if (loss.failed) reasons.push(`${loss.failed} unconfirmed`);
+    if (reasons.length) {
+      throw new Error(`${this.constructor.name} write failed: ${reasons.join(", ")}`);
     }
   }
 

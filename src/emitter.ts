@@ -64,7 +64,8 @@ function emitter(options: Options): Emitter {
   let firstFailure: unknown;
 
   function failed(error: unknown) {
-    if (failures++ === 0) firstFailure = error;
+    if (failures === 0) firstFailure = error;
+    failures += error instanceof AggregateError ? error.errors.length || 1 : 1;
   }
 
   function trackWrite(write: Promise<unknown>) {

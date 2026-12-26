@@ -1,5 +1,6 @@
 import { types } from "node:util";
 import { remoteTrace } from "./context.js";
+import { warn } from "./diagnostics.js";
 import type { Event, Source } from "./index.js";
 import { runtime } from "./runtime.js";
 import { reporting, traceContext } from "./trace.js";
@@ -28,18 +29,6 @@ const prepare = Symbol.for("@monotelemetry/node.select.v1");
 export function select(sink: Sink, name: string): Sink | undefined {
   if (prepare in sink) return (sink as Router)[prepare](name);
   return enabled(sink, name) ? sink : undefined;
-}
-
-function report(errors: unknown[]): void {
-  if (errors.length === 1) throw errors[0];
-  if (errors.length > 1) throw new AggregateError(errors, "Multiple sinks failed");
-}
-
-async function settle(pending: Promise<void>[], errors: unknown[]): Promise<void> {
-  for (const result of await Promise.allSettled(pending)) {
-    if (result.status === "rejected") errors.push(result.reason);
-  }
-  report(errors);
 }
 
 abstract class Router implements Sink {
@@ -82,29 +71,31 @@ export class MultiSink extends Router {
 
   [prepare](name: string): Sink | undefined {
     const selected: Sink[] = [];
-    const errors: unknown[] = [];
     for (const sink of this.sinks) {
       try {
         const target = select(sink, name);
         if (target) selected.push(target);
       } catch (error) {
-        errors.push(error);
+        warn("a sink could not filter an event", error);
       }
     }
-    if (!selected.length && !errors.length) return;
+    if (!selected.length) return;
     return {
       emit(record) {
         const pending: Promise<void>[] = [];
         for (const [index, sink] of selected.entries()) {
           try {
             const result = sink.emit(index === selected.length - 1 ? record : structuredClone(record));
-            if (types.isPromise(result)) pending.push(result);
+            if (types.isPromise(result)) {
+              pending.push(
+                result.catch((error) => warn("could not deliver an event to a sink", error)),
+              );
+            }
           } catch (error) {
-            errors.push(error);
+            warn("could not deliver an event to a sink", error);
           }
         }
-        if (!pending.length) return report(errors);
-        return settle(pending, errors);
+        if (pending.length) return Promise.all(pending).then(() => {});
       },
     };
   }
@@ -164,7 +155,9 @@ export class TraceIdSink extends Wrapper {
   }
 }
 
-export async function finish(sink: Sink, action: "flush" | "shutdown"): Promise<void> {
+const owners = (runtime.owners ??= new WeakMap<Sink, number>());
+
+export function attach(sink: Sink): Set<Sink> {
   const outputs = new Set<Sink>();
   function visit(output: Sink) {
     const children = runtime.children.get(output);
@@ -172,8 +165,27 @@ export async function finish(sink: Sink, action: "flush" | "shutdown"): Promise<
     else outputs.add(output);
   }
   visit(sink);
-  await settle([...outputs].map(async (output) => {
-    if (action === "shutdown" && output.shutdown) await output.shutdown();
-    else await output.flush?.();
-  }), []);
+  for (const output of outputs) owners.set(output, (owners.get(output) ?? 0) + 1);
+  return outputs;
+}
+
+export async function finish(outputs: Set<Sink>, action: "flush" | "shutdown"): Promise<void> {
+  await Promise.all(
+    [...outputs].map(async (output) => {
+      try {
+        if (action === "shutdown") {
+          const count = owners.get(output) ?? 1;
+          if (count === 1) {
+            owners.delete(output);
+            if (output.shutdown) return await output.shutdown();
+          } else {
+            owners.set(output, count - 1);
+          }
+        }
+        await output.flush?.();
+      } catch (error) {
+        warn(`sink ${action} failed`, error);
+      }
+    }),
+  );
 }

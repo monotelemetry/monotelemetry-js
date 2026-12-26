@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { captureDiagnostics } from "./diagnostics.mjs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -11,7 +12,7 @@ import { ClickHouseLogLevel, createClient } from "@clickhouse/client";
 import { createEmitter, scope } from "@monotelemetry/node";
 import { ClickHouseSink } from "@monotelemetry/node/clickhouse";
 
-const source = { service: "comments", version: "2.4.1", node: { primary: true, cores: 4 } };
+const source = { service: "comments", service_version: "2.4.1", node: { primary: true, cores: 4 } };
 const context = { user_id: "U7", post_id: "P42", comment_id: "C9" };
 const posted = {
   time: "2026-05-14T09:14:08.120456789Z",
@@ -82,9 +83,9 @@ test("ClickHouse binds identifiers and sends scoped events in one JSONEachRow in
   );
   assert.deepEqual(Object.keys(rows[0]), ["time", "name", "body", "source", "context"]);
   for (const row of rows) {
-    assert.match(row.source.location, /^clickhouse[.]test[.]mjs:\d+$/);
+    assert.match(row.source.code_location, /^clickhouse[.]test[.]mjs:\d+$/);
     assert.equal(row.source.component, "clickhouse.test");
-    delete row.source.location;
+    delete row.source.code_location;
     delete row.source.component;
   }
   assert.deepEqual(rows, [
@@ -99,6 +100,7 @@ test(
     skip: process.env.MONOTELEMETRY_TEST_CLICKHOUSE !== "1",
   },
   async (t) => {
+    const stderr = captureDiagnostics(t);
     const password = randomUUID();
     function docker(...args) {
       return execFileSync("docker", ["--host=unix:///var/run/docker.sock", ...args], {
@@ -140,7 +142,9 @@ test(
 
     const sink = new ClickHouseSink(client);
     sink.emit(posted);
-    await assert.rejects(sink.flush(), /ClickHouseSink write failed/);
+    await sink.flush();
+    assert.match(stderr(), /ClickHouseSink batch write failed/);
+    assert.doesNotMatch(stderr(), /local-test-key|private address|private detail/);
     const schema = new URL(import.meta.resolve("@monotelemetry/node/clickhouse/schema.sql"));
     await client.command({ query: await readFile(schema, "utf8") });
     sink.emit(posted);
@@ -163,7 +167,7 @@ test(
     ]);
     const totals = await client.query({
       query: `SELECT sum(body.mentions.:Int64) AS mentions FROM events
-      WHERE name = 'comment.posted' AND source.version.:String = '2.4.1' AND source.node.cores.:Int64 = 4
+      WHERE name = 'comment.posted' AND source.service_version.:String = '2.4.1' AND source.node.cores.:Int64 = 4
         AND time >= toDateTime('2026-05-14 09:12:00', 'UTC')
         AND time < toDateTime('2026-05-14 09:24:00', 'UTC')
       GROUP BY toStartOfMinute(time)`,
@@ -173,7 +177,8 @@ test(
   },
 );
 
-test("a flush reports both rejected events and timeouts without logging the payload", async () => {
+test("rejections and timeouts reach stderr without logging the payload", async (t) => {
+  const stderr = captureDiagnostics(t);
   const sink = new ClickHouseSink({
     async exec() {
       throw Object.assign(new Error("private address"), { code: "ETIMEDOUT" });
@@ -182,9 +187,9 @@ test("a flush reports both rejected events and timeouts without logging the payl
   const app = createEmitter({ source, sink });
   app.event("invalid", { value: 1n });
   app.event("posted");
-  await assert.rejects(app.flush(), {
-    message: "ClickHouseSink write failed: 1 invalid or oversized, 1 unconfirmed after timeout",
-  });
+  await app.flush();
+  assert.match(stderr(), /invalid or oversized.*\n.*timed out/);
+  assert.doesNotMatch(stderr(), /local-test-key|private address|private detail/);
   await app.flush();
   await app.shutdown();
 });

@@ -18,8 +18,8 @@ export function remoteTrace() {
   return active.getStore()?.remote;
 }
 
-export function scope(fields: Fields) {
-  return bind(fields, remoteTrace());
+export function scope<T extends object>(fields: T & Record<keyof T, string>) {
+  return bind(fields as Fields, remoteTrace());
 }
 
 export function bind(fields: Fields, remote?: Remote, incoming?: ReadonlyMap<string, string>) {

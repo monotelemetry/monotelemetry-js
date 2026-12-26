@@ -1,8 +1,7 @@
 import type { Fields } from "./context.js";
-import type { Sink } from "./sinks.js";
 
 export { context, scope, type Fields } from "./context.js";
-export { createEmitter, event, flush, init, logStream, shutdown } from "./emitter.js";
+export { createEmitter, event, flush, init, logStream, shutdown, type Options } from "./emitter.js";
 export { propagation, type PropagationOptions } from "./propagation.js";
 export type { SinkOptions } from "./batch.js";
 export {
@@ -25,9 +24,4 @@ export interface Event {
   readonly body: Body;
   readonly source: Source;
   readonly context: Fields;
-}
-
-export interface Options {
-  source: Source;
-  sink?: Sink;
 }

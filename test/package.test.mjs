@@ -71,7 +71,7 @@ test("packaged CommonJS and TypeScript ESM consumers need no optional dependenci
     assert.equal(new Date(event.time).toISOString(), event.time);
     assert.equal(event.source.service, "comments");
     assert.equal(event.source.component, "publish");
-    assert.equal(event.source.location.split(":")[0], path);
+    assert.equal(event.source.code_location.split(":")[0], path);
     assert.deepEqual(event.body, { characters: 128, mentions: 2 });
     assert.deepEqual(event.context, { user_id: "U7", post_id: "P42", comment_id: "C9" });
   }
@@ -127,8 +127,15 @@ test("independent installations share late initialization, context and emitter l
   assert.equal(other.length, 1);
   assert.equal(other[0].name, "comment.queued");
   assert.deepEqual(other[0].context, { post_id: "P2" });
-  await lib.flush();
-  await mtel.shutdown();
+  await local.run(async () => {
+    await lib.flush();
+    await mtel.shutdown();
+    lib.event("still.local");
+  });
+  mtel.event("default.closed");
+  assert.deepEqual(events.map(([name]) => name), ["comment.posted", "after.scope"]);
+  assert.deepEqual(other.map(({ name }) => name), ["comment.queued", "still.local"]);
+  await local.shutdown();
   assert.deepEqual(lifecycle, ["flush", "shutdown"]);
 });
 
@@ -137,7 +144,6 @@ test("a later installation can supply OpenTelemetry to a native emitter", (t) =>
   const load = installation(t, {
     api: "@opentelemetry/api",
     core: "@opentelemetry/core",
-    resources: "@opentelemetry/resources",
   });
   const { spanProcessor } = load("@monotelemetry/node/opentelemetry");
   const records = [];

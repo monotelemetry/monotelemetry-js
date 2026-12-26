@@ -584,7 +584,7 @@ test("captured logs share field paths before and after OTLP projection", async (
   const records = [];
   const output = collectorSink(t, endpoint);
   const sdk = mtel.createEmitter({
-    source: { service: "files", instanceId: "worker-7" },
+    source: { service: "files", service_instance_id: "worker-7" },
     sink: new mtel.MultiSink(output.sink, { emit(event) { records.push(event); } }),
   });
   const stream = sdk.logStream();
@@ -607,7 +607,7 @@ test("captured logs share field paths before and after OTLP projection", async (
   assert.deepEqual(records[0].source, {
     service: "files",
     component: "store",
-    instanceId: "worker-7",
+    service_instance_id: "worker-7",
     host: hostname(),
     process_id: process.pid,
   });
@@ -857,7 +857,7 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
     traceId: { stringValue: "domain" },
     span_id: { stringValue: "custom" },
   });
-  assert.equal(records[3].source.location, "C:\\src\\db.ts:12");
+  assert.equal(records[3].source.code_location, "C:\\src\\db.ts:12");
   const body = records[3].body;
   assert.equal(body.attributes.source, "inside");
   assert.equal(body.trace_state, "tenant=red");
@@ -873,7 +873,7 @@ test("a logger keeps the emitting service when it enters another provider's span
   const { groups, logs, endpoint } = await collector(t);
   const output = collectorSink(t, endpoint);
   const sdk = mtel.createEmitter({
-    source: { service: "comments", version: "2" },
+    source: { service: "comments", service_version: "2" },
     sink: output.sink,
   });
   const logger = pino({ base: null }, sdk.logStream());

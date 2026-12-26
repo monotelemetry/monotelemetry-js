@@ -1,5 +1,6 @@
 import { collectorSink } from "./collector.mjs";
 import assert from "node:assert/strict";
+import { captureDiagnostics } from "./diagnostics.mjs";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -114,7 +115,7 @@ test("ScopeDB exports scoped events on flush and shutdown without capturing its 
     },
   });
   const sink = new ScopeDBSink(client, { table: "telemetry.audit.comments" });
-  const source = { service: "comments", version: "1.0" };
+  const source = { service: "comments", service_version: "1.0" };
   mtel.init({ source, sink });
   t.after(mtel.shutdown);
   const context = { user_id: "U7", comment_id: "C9" };
@@ -128,12 +129,12 @@ test("ScopeDB exports scoped events on flush and shutdown without capturing its 
   const [posted, sent] = batches[0].rows;
   const time = new Date(posted.time).toISOString();
   assert.deepEqual(Object.keys(posted), ["time", "name", "body", "source", "context"]);
-  assert.match(posted.source.location, /^scopedb[.]test[.]mjs:\d+$/);
+  assert.match(posted.source.code_location, /^scopedb[.]test[.]mjs:\d+$/);
   assert.deepEqual(posted, {
     time,
     name: "comment.posted",
     body,
-    source: { ...source, component: "scopedb.test", location: posted.source.location },
+    source: { ...source, component: "scopedb.test", code_location: posted.source.code_location },
     context,
   });
   assert.deepEqual(sent.context, context);
@@ -153,6 +154,7 @@ test("ScopeDB exports scoped events on flush and shutdown without capturing its 
 });
 
 test("ScopeDB reports missing tables without exposing credentials or modifying the catalog", async (t) => {
+  const stderr = captureDiagnostics(t);
   const requests = [];
   const endpoint = await receiver(t, (req, res, rows) => {
     requests.push([req.method, req.url, rows[0].name]);
@@ -166,9 +168,9 @@ test("ScopeDB reports missing tables without exposing credentials or modifying t
   const sdk = mtel.createEmitter({ source: {}, sink: new ScopeDBSink(client) });
   t.after(sdk.shutdown);
   sdk.event("first");
-  await assert.rejects(sdk.flush(), {
-    message: "ScopeDBSink write failed (1 failed, 0 ambiguous, 0 dropped)",
-  });
+  await sdk.flush();
+  assert.match(stderr(), /ScopeDB.*HTTP 404/);
+  assert.doesNotMatch(stderr(), /local-test-key|private address|private detail/);
   sdk.event("second");
   await sdk.shutdown();
   const path = "/v1/catalog/databases/scopedb/schemas/public/tables/events/ingest";

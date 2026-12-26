@@ -32,6 +32,7 @@ interface Runtime {
   local: AsyncLocalStorage<Emitter>;
   defaultEmitter?: Emitter;
   children: WeakMap<object, readonly Sink[]>;
+  owners?: WeakMap<Sink, number>;
   api?: () => typeof import("@opentelemetry/api");
   core?: () => typeof import("@opentelemetry/core");
 }

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { captureDiagnostics } from "./diagnostics.mjs";
 import { test } from "node:test";
 import { BigQuery } from "@google-cloud/bigquery";
 import * as mtel from "@monotelemetry/node";
 import { BigQuerySink } from "@monotelemetry/node/bigquery";
 
-test("BigQuery sends native JSON values through insertAll and reports row errors", async () => {
+test("BigQuery sends native JSON values through insertAll and reports row errors", async (t) => {
+  const stderr = captureDiagnostics(t);
   const table = new BigQuery({ projectId: "demo-project" }).dataset("logs").table("events");
   const calls = [];
   table.request = async (request) => {
@@ -22,7 +24,8 @@ test("BigQuery sends native JSON values through insertAll and reports row errors
   assert.deepEqual(JSON.parse(json.context), { user_id: "U7" });
   assert.equal(JSON.parse(json.source).service, "comments");
   app.event("missing");
-  await assert.rejects(app.flush());
+  await app.flush();
+  assert.match(stderr(), /some rows were rejected/);
   assert.equal(calls.length, 2);
   await app.shutdown();
 });

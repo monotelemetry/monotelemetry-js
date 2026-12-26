@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { captureDiagnostics } from "./diagnostics.mjs";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { TracerProvider } from "@opentelemetry/sdk-trace";
@@ -12,7 +13,7 @@ test("a local emitter follows async work and restores the enclosing emitter", as
     sink: {
       emit(record) {
         assert.equal(record.source.service, service);
-        assert.match(record.source.location, /^emitter\.test\.mjs:\d+$/);
+        assert.match(record.source.code_location, /^emitter\.test\.mjs:\d+$/);
         records.push([service, record.name, record.context]);
         mtel.event("recursive");
       },
@@ -71,8 +72,8 @@ test("concurrent emitters isolate events, flush and shutdown", async () => {
       file.run(async () => {
         await setImmediate();
         mtel.event("uploaded");
-        await mtel.flush();
-        await mtel.shutdown();
+        await app.flush();
+        await app.shutdown();
         return service;
       }),
     );
@@ -154,10 +155,7 @@ test("filters run at the right stage and fan-out isolates each branch", async ()
     app.event("notification.sent");
   });
   assert.deepEqual(received, ["comment.posted", "notification.sent"]);
-  await assert.rejects(
-    app.flush(),
-    (error) => /failures: 2/.test(error.message) && error.cause.message === "failed",
-  );
+  await app.flush();
   await app.shutdown();
 });
 
@@ -209,7 +207,8 @@ test("only string values can be bound to a scope", () => {
   }
 });
 
-test("a broken name filter leaves native events, logs and spans available to other sinks", async () => {
+test("a broken name filter leaves native events, logs and spans available to other sinks", async (t) => {
+  const stderr = captureDiagnostics(t);
   const seen = [];
   const app = mtel.createEmitter({
     source: { service: "comments" },
@@ -229,12 +228,14 @@ test("a broken name filter leaves native events, logs and spans available to oth
   span.addEvent("indexed");
   span.end();
   assert.deepEqual(seen, ["comment.posted", "log", "span.started", "indexed", "span.ended"]);
-  await assert.rejects(processor.forceFlush(), /failures: 5/);
+  assert.equal(stderr().match(/could not filter/g)?.length, 1);
+  await processor.forceFlush();
   await provider.shutdown();
   await app.shutdown();
 });
 
-test("shutdown waits for rejected writes and reports lifecycle failures separately", async () => {
+test("shutdown waits for rejected writes and isolates lifecycle failures", async (t) => {
+  const stderr = captureDiagnostics(t);
   const calls = [];
   const app = mtel.createEmitter({
     source: {},
@@ -244,7 +245,7 @@ test("shutdown waits for rejected writes and reports lifecycle failures separate
           async emit() {
             await setImmediate();
             calls.push("write");
-            throw new Error("unavailable");
+            throw Object.assign(new Error("private address"), { code: "ECONNREFUSED" });
           },
         },
         () => true,
@@ -263,22 +264,21 @@ test("shutdown waits for rejected writes and reports lifecycle failures separate
     ),
   });
   app.event("file.uploaded");
-  await assert.rejects(app.shutdown(), (error) =>
-    error instanceof AggregateError &&
-    error.errors[0].cause.message === "unavailable" &&
-    error.errors[1].message === "close failed"
-  );
+  await app.shutdown();
+  assert.match(stderr(), /could not deliver an event.*connection refused/);
+  assert.match(stderr(), /sink shutdown failed/);
+  assert.doesNotMatch(stderr(), /private address|close failed/);
   assert.deepEqual(calls, ["sibling", "write", "flush", "shutdown"]);
 });
 
-test("sync and async outputs count failed writes the same way", async () => {
+test("sync and async sink errors cannot interrupt flush", async () => {
   for (const output of [
     () => { throw new Error("offline"); },
     async () => { throw new Error("offline"); },
   ]) {
     const app = mtel.createEmitter({ source: {}, sink: new mtel.MultiSink({ emit: output }, { emit: output }) });
     app.event("comment.posted");
-    await assert.rejects(app.flush(), /failures: 2/);
+    await app.flush();
     await app.shutdown();
   }
 });

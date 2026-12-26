@@ -4,10 +4,24 @@ import { types } from "node:util";
 import { LogStream, type Captured, type Flush } from "./adapters.js";
 import { BatchSink } from "./batch.js";
 import { context } from "./context.js";
-import type { Body, Event, EventBody, Options, Sink, Source, Value } from "./index.js";
+import { warn } from "./diagnostics.js";
+import type { Body, Event, EventBody, Sink, Source, Value } from "./index.js";
 import { current, runtime, type Emit, type Emitter } from "./runtime.js";
-import { checkSink, finish, select, snapshot } from "./sinks.js";
+import { attach, checkSink, finish, select, snapshot } from "./sinks.js";
 import { deliver, reporting, traceContext, withSpan } from "./trace.js";
+
+type Data<T> = T extends Value ? T
+  : T extends (...args: never[]) => unknown ? never
+  : T extends object ? { [K in keyof T]: Data<T[K]> }
+  : never;
+
+type Input<T, Extra = never> = T extends readonly unknown[] | ((...args: never[]) => unknown) ? never
+  : { [K in keyof T]: Data<T[K]> | Extra };
+
+export interface Options<T extends object = Source> {
+  source: T & Input<T>;
+  sink?: Sink;
+}
 
 const stdout: Sink = {
   emit(record) {
@@ -26,7 +40,7 @@ function origin(source: Source, emit: Emit): Source {
   const file = basename(match[1]!);
   return {
     component: basename(file, extname(file)),
-    location: `${file}:${match[2]}`,
+    code_location: `${file}:${match[2]}`,
     ...source,
   };
 }
@@ -49,7 +63,7 @@ function eventBody(body: EventBody): Body {
   return fields as Body;
 }
 
-function emitter(options: Options): Emitter {
+function emitter<T extends object>(options: Options<T>): Emitter {
   if ("otlp" in options) {
     throw new TypeError("Pass an OpenTelemetrySink from @monotelemetry/node/opentelemetry as the sink");
   }
@@ -58,16 +72,14 @@ function emitter(options: Options): Emitter {
   }
   const { sink = stdout } = options;
   checkSink(sink);
-  const source = Object.freeze(snapshot(options.source ?? {}));
+  const source = Object.freeze(snapshot((options.source ?? {}) as Source));
+  const outputs = attach(sink);
   const processors = new Set<Set<Flush>>();
   const pendingWrites = new Set<Promise<void>>();
   let closing: Promise<void> | undefined;
-  let failures = 0;
-  let firstFailure: unknown;
 
   function failed(error: unknown) {
-    if (failures === 0) firstFailure = error;
-    failures += error instanceof AggregateError ? error.errors.length || 1 : 1;
+    warn("could not deliver an event to a sink", error);
   }
 
   function write(sink: Sink, record: Event) {
@@ -87,18 +99,7 @@ function emitter(options: Options): Emitter {
     for (const pending of processors) pending.delete(flush);
     processors.clear();
     if (pendingWrites.size) await Promise.all(pendingWrites);
-    const failure = failures
-      ? new Error(`MonoTelemetry delivery failures: ${failures}`, { cause: firstFailure })
-      : undefined;
-    failures = 0;
-    firstFailure = undefined;
-    try {
-      await deliver(() => finish(sink, action));
-    } catch (error) {
-      if (failure) throw new AggregateError([failure, error], "MonoTelemetry delivery failed");
-      throw error;
-    }
-    if (failure) throw failure;
+    await deliver(() => finish(outputs, action));
   }
 
   function flush() {
@@ -148,9 +149,9 @@ function emitter(options: Options): Emitter {
           typeof line === "number" &&
           Number.isSafeInteger(line) &&
           line > 0 &&
-          !Object.hasOwn(origin, "location")
+          !Object.hasOwn(origin, "code_location")
         ) {
-          origin.location = `${file}:${line}`;
+          origin.code_location = `${file}:${line}`;
         }
         deliver(
           () =>
@@ -179,10 +180,10 @@ function emitter(options: Options): Emitter {
   };
 }
 
-export function createEmitter(options: Options) {
+export function createEmitter<T extends object>(options: Options<T>) {
   const app = emitter(options);
-  function emit(name: string, body?: EventBody) {
-    app.emit(emit, name, body);
+  function emit<T extends object>(name: string, body?: T & Input<T, Error>) {
+    app.emit(emit, name, body as EventBody);
   }
   return {
     event: emit,
@@ -195,21 +196,21 @@ export function createEmitter(options: Options) {
   };
 }
 
-export function init(options: Options): void {
+export function init<T extends object>(options: Options<T>): void {
   if (runtime.defaultEmitter) throw new Error("Default emitter already initialized");
   runtime.defaultEmitter = emitter(options);
 }
 
-export function event(name: string, body?: EventBody): void {
-  current()?.emit(event, name, body);
+export function event<T extends object>(name: string, body?: T & Input<T, Error>): void {
+  current()?.emit(event, name, body as EventBody);
 }
 
 export async function flush(): Promise<void> {
-  await current()?.flush();
+  await runtime.defaultEmitter?.flush();
 }
 
 export async function shutdown(): Promise<void> {
-  await current()?.shutdown();
+  await runtime.defaultEmitter?.shutdown();
 }
 
 export function logStream(): Writable {

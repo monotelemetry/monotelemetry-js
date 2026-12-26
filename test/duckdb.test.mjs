@@ -1,5 +1,9 @@
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { captureDiagnostics } from "./diagnostics.mjs";
 import { test } from "node:test";
 import { DuckDBInstance } from "@duckdb/node-api";
 import * as mtel from "@monotelemetry/node";
@@ -30,15 +34,17 @@ async function query(connection, sql) {
 }
 
 test("DuckDB writes scoped events and nested values only after the table exists", async (t) => {
+  const stderr = captureDiagnostics(t);
   const connection = await connect(t);
-  const source = { service: "comments", version: "2.4.1", runtime: { apps: [3, true, null] } };
+  const source = { service: "comments", service_version: "2.4.1", runtime: { apps: [3, true, null] } };
   const context = { user_id: "U7", comment_id: "C9" };
   const sdk = mtel.createEmitter({
     source,
     sink: new DuckDBSink(connection),
   });
   sdk.event("before.setup");
-  await assert.rejects(sdk.flush(), { message: "DuckDBSink write failed: 1 unconfirmed" });
+  await sdk.flush();
+  assert.match(stderr(), /table does not exist/);
   await query(connection, schema);
 
   const body = { mentions: 2, items: [true, null, 0.125, { text: "O'Brien 的评论" }] };
@@ -54,9 +60,9 @@ test("DuckDB writes scoped events and nested values only after the table exists"
   assert.deepEqual(
     rows.map(([row]) => {
       const event = JSON.parse(row);
-      assert.match(event.source.location, /^duckdb[.]test[.]mjs:\d+$/);
+      assert.match(event.source.code_location, /^duckdb[.]test[.]mjs:\d+$/);
       assert.equal(event.source.component, "duckdb.test");
-      delete event.source.location;
+      delete event.source.code_location;
       delete event.source.component;
       return event;
     }),
@@ -75,7 +81,7 @@ test("DuckDB preserves UTC nanoseconds and supports field queries on a qualified
   sink.emit({
     time,
     name: "comment.posted",
-    source: { service: "comments", version: "2.4.1" },
+    source: { service: "comments", service_version: "2.4.1" },
     context: { user_id: "U7", post_id: "P42" },
     body: { mentions: 2 },
   });
@@ -95,6 +101,7 @@ test("DuckDB preserves UTC nanoseconds and supports field queries on a qualified
 });
 
 test("a full database queue drops the newest event without blocking a second sink", async (t) => {
+  const stderr = captureDiagnostics(t);
   const received = [];
   const connection = await connect(t);
   await query(connection, schema);
@@ -107,7 +114,8 @@ test("a full database queue drops the newest event without blocking a second sin
   body.recipients.push("U2");
   for (let i = 1; i < 2048; ++i) app.event("queued");
   app.event("dropped");
-  await assert.rejects(app.flush(), /1 dropped because the queue was full/);
+  await app.flush();
+  assert.match(stderr(), /queue is full/);
   assert.equal(received.length, 2049);
   assert.equal(received.at(-1), "dropped");
   app.event("recovered");
@@ -158,4 +166,49 @@ test("nested filters decide once and native errors remain queryable", async (t) 
            body.error.code::VARCHAR, body.error.stack::VARCHAR
     FROM events ORDER BY 1`);
   assert.deepEqual(rows, [0, 2, 4].map((i) => [i, "TypeError", "invalid input", "INVALID", error.stack]));
+});
+
+test("a short-lived process delivers its last DuckDB batch on natural exit", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "monotelemetry-duckdb-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "events.duckdb");
+  const source = `
+    import { DuckDBInstance } from "@duckdb/node-api";
+    import * as mtel from "@monotelemetry/node";
+    import { DuckDBSink } from "@monotelemetry/node/duckdb";
+    const db = await DuckDBInstance.create(process.argv[1]);
+    const conn = await db.connect();
+    await conn.run(${JSON.stringify(schema)});
+    mtel.init({ source: { service: "files" }, sink: new DuckDBSink(conn) });
+    mtel.event("file.saved");
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "-e", source, file], { timeout: 10000 });
+  const db = await DuckDBInstance.create(file);
+  const conn = await db.connect();
+  try {
+    assert.deepEqual(await query(conn, "SELECT name FROM events"), [["file.saved"]]);
+  } finally {
+    conn.closeSync();
+    db.closeSync();
+  }
+});
+
+test("closing a local emitter keeps a shared DuckDB sink open for the process", async (t) => {
+  const connection = await connect(t);
+  await query(connection, schema);
+  const sink = new DuckDBSink(connection);
+  mtel.init({ source: { service: "uploads" }, sink });
+  const worker = mtel.createEmitter({
+    source: { service: "indexer" },
+    sink: new mtel.MultiSink(new mtel.TraceIdSink(sink), new mtel.NameFilterSink(sink, () => false)),
+  });
+  mtel.event("file.uploaded");
+  worker.event("file.indexed");
+  await worker.shutdown();
+  assert.deepEqual(await query(connection, "SELECT count(*) FROM events"), [[2n]]);
+  mtel.event("file.updated");
+  await mtel.shutdown();
+  assert.deepEqual(await query(connection, "SELECT name FROM events ORDER BY name"), [
+    ["file.indexed"], ["file.updated"], ["file.uploaded"],
+  ]);
 });

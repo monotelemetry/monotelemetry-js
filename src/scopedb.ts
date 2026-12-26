@@ -7,6 +7,7 @@ import {
   tableName,
   type SinkOptions,
 } from "./batch.js";
+import { warn } from "./diagnostics.js";
 import { deliver } from "./trace.js";
 import type { Event, Sink } from "./index.js";
 
@@ -24,34 +25,34 @@ export class ScopeDBSink implements Sink {
       .flushIntervalMs(intervalMs)
       .channelCapacity(maxQueueSize)
       .maxBufferedBytes(maxBufferedBytes)
-      .attemptTimeoutMs(5000);
+      .attemptTimeoutMs(5000)
+      .onBatchFailure(({ error, outcome }) => {
+        const message =
+          outcome === "failed" ? "ScopeDB rejected the batch" : "ScopeDB could not confirm the batch write";
+        warn(message, error);
+      });
   }
 
   emit(record: Event): void {
     if (!this.#shutdown) {
       this.#stream ??= deliver(() => this.#builder.build());
-      this.#stream.trySend({
+      const accepted = this.#stream.trySend({
         time: record.time,
         name: record.name,
         body: record.body,
         source: record.source,
         context: record.context,
       });
+      if (!accepted) warn("ScopeDB dropped an event before sending it");
     }
   }
 
   async #finish(action: "flush" | "shutdown") {
     if (!this.#stream) return;
-    let report;
     try {
-      report = await this.#stream[action]();
-    } catch {
-      throw new Error("ScopeDBSink write failed");
-    }
-    if (report.outcome !== "succeeded") {
-      throw new Error(
-        `ScopeDBSink write failed (${report.failedRows} failed, ${report.ambiguousRows} ambiguous, ${report.droppedRows} dropped)`,
-      );
+      await this.#stream[action]();
+    } catch (error) {
+      warn(`ScopeDB ${action} failed`, error);
     }
   }
 

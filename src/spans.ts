@@ -72,16 +72,8 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
     if (!pending.size) (bound ?? current())?.track(pending);
     const batch = [...pending];
     pending.clear();
-    flushing = Promise.allSettled(batch.map((write) => write())).then((results) => {
+    flushing = Promise.all(batch.map((write) => write())).then(() => {
       flushing = undefined;
-      const failures = results.filter((result) => result.status === "rejected");
-      if (failures.length > 1) {
-        throw new AggregateError(
-          failures.map((result) => result.reason),
-          "Emitter flush failed",
-        );
-      }
-      if (failures[0]) throw failures[0].reason;
     });
     return flushing;
   }

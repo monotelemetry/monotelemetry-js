@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { captureDiagnostics } from "./diagnostics.mjs";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { Client } from "pg";
@@ -24,7 +25,8 @@ test("PostgreSQL validates and binds a qualified table and preserves nested JSON
 });
 
 const connectionString = process.env.MTEL_POSTGRES_URL;
-test("PostgreSQL round trip and failed flush", { skip: !connectionString }, async (t) => {
+test("PostgreSQL round trip and write diagnostics", { skip: !connectionString }, async (t) => {
+  const stderr = captureDiagnostics(t);
   const client = new Client({ connectionString });
   await client.connect();
   t.after(() => client.end());
@@ -44,7 +46,8 @@ test("PostgreSQL round trip and failed flush", { skip: !connectionString }, asyn
   emitter.event("index.started");
   emitter.event("index.raw", { files: ["a\0b"] });
   emitter.event("index.finished", { text: "\\u0000" });
-  await assert.rejects(emitter.flush(), /1 invalid or oversized/);
+  await emitter.flush();
+  assert.match(stderr(), /invalid or oversized/);
   const indexed = await client.query("SELECT name, body FROM events WHERE name LIKE 'index.%' ORDER BY name");
   assert.deepEqual(indexed.rows, [
     { name: "index.finished", body: { text: "\\u0000" } },
@@ -52,6 +55,7 @@ test("PostgreSQL round trip and failed flush", { skip: !connectionString }, asyn
   ]);
   await client.query("DROP TABLE pg_temp.events");
   emitter.event("missing");
-  await assert.rejects(emitter.flush());
+  await emitter.flush();
+  assert.match(stderr(), /table does not exist/);
   await emitter.shutdown();
 });

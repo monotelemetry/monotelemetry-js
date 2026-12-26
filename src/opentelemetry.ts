@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { ROOT_CONTEXT, trace, type Context, type LoggerProvider } from "@opentelemetry/api";
-import { resourceFromAttributes, type Resource } from "@opentelemetry/resources";
+import type { Resource } from "@opentelemetry/resources";
 import type { NativeLogger } from "./adapters.js";
 import { reporting } from "./trace.js";
 import type { Event, Sink, Source, Value } from "./index.js";
@@ -15,19 +15,18 @@ interface LogRecordProcessor {
 
 const resourceNames = new Map([
   ["service", "service.name"],
-  ["version", "service.version"],
-  ["instanceId", "service.instance.id"],
-  ["instance_id", "service.instance.id"],
-  ["env", "deployment.environment.name"],
-  ["region", "cloud.region"],
-  ["zone", "cloud.availability_zone"],
+  ["service_version", "service.version"],
+  ["service_instance_id", "service.instance.id"],
+  ["environment", "deployment.environment.name"],
+  ["cloud_region", "cloud.region"],
+  ["cloud_availability_zone", "cloud.availability_zone"],
   ["host", "host.name"],
   ["processId", "process.pid"],
   ["process_id", "process.pid"],
-  ["cluster", "k8s.cluster.name"],
-  ["namespace", "k8s.namespace.name"],
-  ["pod", "k8s.pod.name"],
-  ["container", "k8s.container.name"],
+  ["k8s_cluster", "k8s.cluster.name"],
+  ["k8s_namespace", "k8s.namespace.name"],
+  ["k8s_pod", "k8s.pod.name"],
+  ["k8s_container", "k8s.container.name"],
   ["serviceNamespace", "service.namespace"],
   ["containerName", "container.name"],
 ]);
@@ -124,6 +123,8 @@ export class OpenTelemetrySink implements Sink {
   ) {}
 
   static fromProcessor(processor: LogRecordProcessor) {
+    const { resourceFromAttributes } =
+      require("@opentelemetry/resources") as typeof import("@opentelemetry/resources");
     const { LoggerProvider: SdkLoggerProvider } =
       require("@opentelemetry/sdk-logs") as typeof import("@opentelemetry/sdk-logs");
     let last: OpenTelemetrySink | undefined;
@@ -213,7 +214,7 @@ export class OpenTelemetrySink implements Sink {
         if (span && body.trace_flags === span.traceFlags) delete body.trace_flags;
       }
     }
-    const location = typeof local.location === "string" && local.location.match(/^(.+):(\d+)$/);
+    const location = typeof local.code_location === "string" && local.code_location.match(/^(.+):(\d+)$/);
     if (location) {
       const file = location[1]!;
       const line = Number(location[2]);
@@ -221,7 +222,7 @@ export class OpenTelemetrySink implements Sink {
         fields["code.file.path"] ??= file;
         fields["code.line.number"] ??= line;
         if (fields["code.file.path"] === file && fields["code.line.number"] === line)
-          delete local.location;
+          delete local.code_location;
       }
     }
     for (const [key, value] of Object.entries(body)) {

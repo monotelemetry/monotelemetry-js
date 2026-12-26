@@ -34,7 +34,7 @@ test("An application-owned OTel processor preserves field types and batches", as
   t.after(() => server.close());
   await once(server, "listening");
   const base = "http://127.0.0.1:" + server.address().port;
-  const source = { service: "comments", version: "1.0", region: "west", "cloud.region": "east" };
+  const source = { service: "comments", service_version: "1.0", cloud_region: "west", "cloud.region": "east" };
   const output = collectorSink(t, base, { headers: { "x-tenant": "example" }, batchSize: 2 });
   const app = mtel.createEmitter({ source, sink: output.sink });
   const ids = ["U2", "U5"];
@@ -79,11 +79,11 @@ test("An application-owned OTel processor preserves field types and batches", as
     "body.body", "body.ids", "body.mentions", "body.missing", "body.service",
     "code.file.path", "code.line.number",
     "context.comment_id", "context.service", "context.user_id",
-    "source.component", "source.region",
+    "source.cloud_region", "source.component",
   ]);
   assert.deepEqual(body.service, { stringValue: "details" });
-  assert.deepEqual(Object.keys(origin).sort(), ["component", "region"]);
-  assert.deepEqual(origin.region, { stringValue: "west" });
+  assert.deepEqual(Object.keys(origin).sort(), ["cloud_region", "component"]);
+  assert.deepEqual(origin.cloud_region, { stringValue: "west" });
   assert.deepEqual(context.service, { stringValue: "upstream" });
   assert.deepEqual(origin.component, { stringValue: "otlp.test" });
   assert.equal(Object.hasOwn(body, "optional"), false);
@@ -94,21 +94,35 @@ test("An application-owned OTel processor preserves field types and batches", as
   assert.deepEqual(body.body.kvlistValue.values, [{ key: "complete", value: { boolValue: true } }]);
   assert.equal(attrs["code.file.path"].stringValue, "otlp.test.mjs");
   assert.ok(Number(attrs["code.line.number"].intValue) > 0);
-  const local = {
-    service: "app",
-    instance_id: "A",
+  const custom = {
     env: "prod",
-    zone: "zone-1",
+    deployment_environment: "development",
+    location: "rack:12",
+    version: "protocol-v1",
+    instance_id: "i1",
+    region: "north",
+    zone: "private",
+    cluster: "orders",
+    namespace: "billing",
+    pod: "group-a",
+    container: "invoices",
+  };
+  const local = {
+    ...custom,
+    service: "app",
+    service_instance_id: "A",
+    environment: "prod",
+    cloud_availability_zone: "zone-1",
     host: "worker",
     process_id: 531,
     runtime: { workers: 3, ready: true },
     "process.pid": "0",
-    cluster: "cluster-a",
-    namespace: "test",
-    pod: "pod-1",
-    container: "app-node",
+    k8s_cluster: "cluster-a",
+    k8s_namespace: "test",
+    k8s_pod: "pod-1",
+    k8s_container: "app-node",
     "service.namespace": "business",
-    location: "C:\\src\\app.ts:42",
+    code_location: "C:\\src\\app.ts:42",
     "error.type": "domain",
   };
   const worker = mtel.createEmitter({ source: local, sink: output.sink });
@@ -130,12 +144,13 @@ test("An application-owned OTel processor preserves field types and batches", as
     "service.namespace": { stringValue: "business" },
   });
   const localFields = groupFields(attrs2, "source");
-  assert.deepEqual(Object.keys(localFields).sort(), [
-    "component",
-    "error.type",
-    "process.pid",
-    "runtime",
-  ]);
+  for (const [key, value] of Object.entries(custom)) {
+    assert.equal(localFields[key].stringValue, value);
+  }
+  assert.deepEqual(
+    Object.keys(localFields).sort(),
+    [...Object.keys(custom), "component", "error.type", "process.pid", "runtime"].sort(),
+  );
   assert.equal(localFields["process.pid"].stringValue, "0");
   assert.deepEqual(fields(localFields.runtime.kvlistValue.values), {
     workers: { intValue: 3 },
@@ -148,9 +163,10 @@ test("An application-owned OTel processor preserves field types and batches", as
   mtel
     .createEmitter({
       source: {
+        ...custom,
         service: "alias",
         "service.name": "configured",
-        env: "prod",
+        environment: "prod",
         "deployment.environment.name": "prod",
         process_id: "0",
       },
@@ -171,14 +187,14 @@ test("An application-owned OTel processor preserves field types and batches", as
     "app.ts:9007199254740992",
   ]) {
     mtel
-      .createEmitter({ source: { location, process_id: "bad" }, sink: output.sink })
+      .createEmitter({ source: { code_location: location, process_id: "bad" }, sink: output.sink })
       .event("request.done");
     await output.flush();
     const item = requests.at(-1);
     const invalid = fields(item.scopeLogs[0].logRecords[0].attributes);
     assert.equal(invalid["code.file.path"], undefined);
     assert.equal(invalid["code.line.number"], undefined);
-    assert.equal(groupFields(invalid, "source").location.stringValue, location);
+    assert.equal(groupFields(invalid, "source").code_location.stringValue, location);
     assert.equal(fields(item.resource.attributes)["process.pid"], undefined);
   }
 });

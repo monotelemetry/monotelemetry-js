@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { captureDiagnostics } from "./diagnostics.mjs";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { json } from "node:stream/consumers";
@@ -8,6 +9,7 @@ import { createEmitter, scope } from "@monotelemetry/node";
 import { SnowflakeSink } from "@monotelemetry/node/snowflake";
 
 test("Snowflake binds typed event batches and leaves the caller's session open", async (t) => {
+  const stderr = captureDiagnostics(t);
   process.env.SNOWFLAKE_DISABLE_PLATFORM_DETECTION = "true";
   const { default: snowflake } = await import("snowflake-sdk");
   snowflake.configure({ logLevel: "OFF", useEnvProxy: false });
@@ -45,7 +47,7 @@ test("Snowflake binds typed event batches and leaves the caller's session open",
   }
 
   const table = "analytics.public.events";
-  const source = { service: "comments", version: "2.4.1" };
+  const source = { service: "comments", service_version: "2.4.1" };
   const context = { user_id: "U7", post_id: "P42", comment_id: "C9" };
   const body = { mentions: 2, nested: { ids: ["U2", "U5", null], enabled: true, ratio: 0.125 } };
   const emitter = createEmitter({
@@ -78,12 +80,12 @@ test("Snowflake binds typed event batches and leaves the caller's session open",
   const [posted, first, second] = batches.flat();
   assert.equal(posted.time, new Date(posted.time).toISOString());
   assert.deepEqual(Object.keys(posted), ["time", "name", "body", "source", "context"]);
-  assert.match(posted.source.location, /^snowflake[.]test[.]mjs:\d+$/);
+  assert.match(posted.source.code_location, /^snowflake[.]test[.]mjs:\d+$/);
   assert.deepEqual(posted, {
     time: posted.time,
     name: "comment.posted",
     body,
-    source: { ...source, component: "snowflake.test", location: posted.source.location },
+    source: { ...source, component: "snowflake.test", code_location: posted.source.code_location },
     context,
   });
   assert.deepEqual([first.body, second.body], [{ recipient_id: "U2" }, { recipient_id: "U5" }]);
@@ -98,9 +100,9 @@ test("Snowflake binds typed event batches and leaves the caller's session open",
   };
   fail = true;
   sink.emit({ ...event, name: "before.setup" });
-  await assert.rejects(sink.flush(), {
-    message: "SnowflakeSink write failed: 1 unconfirmed",
-  });
+  await sink.flush();
+  assert.match(stderr(), /SnowflakeSink batch write failed/);
+  assert.doesNotMatch(stderr(), /local-test-key|private address|private detail/);
   assert.equal(queries.length, 2);
   assert.equal(queries[1].sqlText, queries[0].sqlText);
   fail = false;

@@ -301,3 +301,44 @@ test("asynchronous sinks see the same event snapshot alone and in a group", asyn
   assert.deepEqual(seen, ["F1", "F1", "F1"]);
   assert.throws(() => mtel.createEmitter({ source: {}, sink: () => {} }), /emit/);
 });
+
+test("JSON values keep their wire representation across async sinks", async () => {
+  const events = [];
+  const output = {
+    async emit(event) {
+      await setImmediate();
+      events.push(event);
+    },
+  };
+  const source = { endpoint: new URL("https://example.com/files") };
+  const app = mtel.createEmitter({ source, sink: new mtel.MultiSink(output, output) });
+  source.endpoint.pathname = "/other";
+  const file = new Proxy({ id: "F1" }, {});
+  const bytes = Buffer.from([0, 42]);
+  let calls = 0;
+  app.event("file.uploaded", {
+    file,
+    bytes,
+    url: new URL("https://example.com/files/F1"),
+    meta: {
+      toJSON() {
+        calls++;
+        return { file_id: file.id };
+      },
+    },
+  });
+  file.id = "F2";
+  bytes.fill(1);
+  await app.shutdown();
+  assert.equal(calls, 1);
+  assert.equal(events.length, 2);
+  for (const event of events) {
+    assert.equal(event.source.endpoint, "https://example.com/files");
+    assert.deepEqual(event.body, {
+      file: { id: "F1" },
+      bytes: { type: "Buffer", data: [0, 42] },
+      url: "https://example.com/files/F1",
+      meta: { file_id: "F1" },
+    });
+  }
+});

@@ -1,6 +1,6 @@
 import { types } from "node:util";
 import { remoteTrace } from "./context.js";
-import type { Event } from "./index.js";
+import type { Event, Source } from "./index.js";
 import { runtime } from "./runtime.js";
 import { reporting, traceContext } from "./trace.js";
 
@@ -9,6 +9,10 @@ export interface Sink {
   emit(record: Event): void | Promise<void>;
   flush?(): void | Promise<void>;
   shutdown?(): void | Promise<void>;
+}
+
+export function snapshot<T extends Event | Source>(value: T): T {
+  return JSON.parse(JSON.stringify(value));
 }
 
 export function checkSink(sink: Sink): void {
@@ -42,7 +46,7 @@ abstract class Router implements Sink {
   abstract [prepare](name: string): Sink | undefined;
 
   emit(record: Event): void | Promise<void> {
-    return this[prepare](record.name)?.emit(structuredClone(record));
+    return this[prepare](record.name)?.emit(snapshot(record));
   }
 }
 

@@ -2,10 +2,11 @@ import { basename, extname } from "node:path";
 import type { Writable } from "node:stream";
 import { types } from "node:util";
 import { LogStream, type Captured, type Flush } from "./adapters.js";
+import { BatchSink } from "./batch.js";
 import { context } from "./context.js";
 import type { Body, Event, EventBody, Options, Sink, Source, Value } from "./index.js";
 import { current, runtime, type Emit, type Emitter } from "./runtime.js";
-import { checkSink, finish, select } from "./sinks.js";
+import { checkSink, finish, select, snapshot } from "./sinks.js";
 import { deliver, reporting, traceContext, withSpan } from "./trace.js";
 
 const stdout: Sink = {
@@ -57,7 +58,7 @@ function emitter(options: Options): Emitter {
   }
   const { sink = stdout } = options;
   checkSink(sink);
-  const source = Object.freeze(structuredClone(options.source));
+  const source = Object.freeze(snapshot(options.source ?? {}));
   const processors = new Set<Set<Flush>>();
   const pendingWrites = new Set<Promise<void>>();
   let closing: Promise<void> | undefined;
@@ -70,7 +71,8 @@ function emitter(options: Options): Emitter {
   }
 
   function write(sink: Sink, record: Event) {
-    const result = sink.emit(structuredClone(record));
+    const encodesImmediately = sink === stdout || sink.emit === BatchSink.prototype.emit;
+    const result = sink.emit(encodesImmediately ? record : snapshot(record));
     if (!types.isPromise(result)) return;
     const pending = result.catch(failed).finally(() => pendingWrites.delete(pending));
     pendingWrites.add(pending);

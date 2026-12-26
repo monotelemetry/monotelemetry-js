@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { SpanContext } from "@opentelemetry/api";
 import type { Captured, Flush, NativeRecord } from "./adapters.js";
 import type { Fields, Remote } from "./context.js";
-import type { Body, Output, Source } from "./index.js";
+import type { EventBody, Output, Source } from "./index.js";
 
 interface Bindings {
   fields: Fields;
@@ -16,11 +16,11 @@ export interface Origin {
   trackWrite?: (write: Promise<unknown>) => void;
 }
 
-export type Emit = (name: string, body?: Body) => void;
+export type Emit = (name: string, body?: EventBody) => void;
 
 export interface Emitter {
   source: Source;
-  emit(caller: Emit, name: string, body?: Body): void;
+  emit(caller: Emit, name: string, body?: EventBody): void;
   capture(record: Captured): void;
   track(pending: Set<Flush>): void;
   flush(): Promise<void>;

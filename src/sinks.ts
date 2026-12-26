@@ -17,27 +17,44 @@ function enabled(sink: Output, name: string): boolean {
   return typeof sink === "function" || (sink.enabled?.(name) ?? true);
 }
 
+const prepare = Symbol.for("@monotelemetry/node.select.v1");
+
+export function select(sink: Output, name: string): Output | undefined {
+  if (typeof sink === "function") return sink;
+  if (prepare in sink) return (sink as Router)[prepare](name);
+  return enabled(sink, name) ? sink : undefined;
+}
+
 export function write(sink: Output, record: Event): void {
   const result: unknown = typeof sink === "function" ? sink(structuredClone(record)) : sink.emit(record);
   if (types.isPromise(result)) reporting.getStore()?.trackWrite?.(result);
 }
 
-abstract class Wrapper implements Sink {
+abstract class Router implements Sink {
+  abstract [prepare](name: string): Output | undefined;
+
+  emit(record: Event): void {
+    const target = this[prepare](record.name);
+    if (target) write(target, record);
+  }
+}
+
+abstract class Wrapper extends Router {
   constructor(readonly sink: Output) {
+    super();
     runtime.children.set(this, [sink]);
   }
 
   enabled(name: string): boolean {
     return enabled(this.sink, name);
   }
-
-  abstract emit(record: Event): void;
 }
 
-export class MultiSink implements Sink {
+export class MultiSink extends Router {
   readonly sinks: readonly Output[];
 
   constructor(...sinks: Output[]) {
+    super();
     this.sinks = sinks;
     runtime.children.set(this, sinks);
   }
@@ -50,18 +67,31 @@ export class MultiSink implements Sink {
     }
   }
 
-  emit(record: Event): void {
+  [prepare](name: string): Output | undefined {
+    const selected: Output[] = [];
     const errors: unknown[] = [];
     for (const sink of this.sinks) {
       try {
-        if (!enabled(sink, record.name)) continue;
-        write(sink, typeof sink === "function" ? record : structuredClone(record));
+        const target = select(sink, name);
+        if (target) selected.push(target);
       } catch (error) {
         errors.push(error);
       }
     }
-    if (errors.length === 1) throw errors[0];
-    if (errors.length > 1) throw new AggregateError(errors, "Multiple sinks failed");
+    if (!selected.length && !errors.length) return;
+    return {
+      emit(record) {
+        for (const sink of selected) {
+          try {
+            write(sink, typeof sink === "function" ? record : structuredClone(record));
+          } catch (error) {
+            errors.push(error);
+          }
+        }
+        if (errors.length === 1) throw errors[0];
+        if (errors.length > 1) throw new AggregateError(errors, "Multiple sinks failed");
+      },
+    };
   }
 }
 
@@ -77,8 +107,8 @@ export class NameFilterSink extends Wrapper {
     return this.accepts(name) && super.enabled(name);
   }
 
-  emit(record: Event): void {
-    if (this.accepts(record.name)) write(this.sink, record);
+  [prepare](name: string) {
+    return this.accepts(name) ? select(this.sink, name) : undefined;
   }
 }
 
@@ -90,20 +120,32 @@ export class FilterSink extends Wrapper {
     super(sink);
   }
 
-  emit(record: Event): void {
-    if (this.accepts(record)) write(this.sink, record);
+  [prepare](name: string) {
+    const target = select(this.sink, name);
+    if (!target) return;
+    return {
+      emit: (record: Event) => {
+        if (this.accepts(record)) write(target, record);
+      },
+    };
   }
 }
 
 export class TraceIdSink extends Wrapper {
-  emit(record: Event): void {
-    if (!Object.hasOwn(record.context, "trace_id")) {
-      const origin = reporting.getStore();
-      const id =
-        origin?.span?.traceId ?? traceContext()?.traceId ?? remoteTrace()?.parent.slice(3, 35);
-      if (id) record = { ...record, context: { ...record.context, trace_id: id } };
-    }
-    write(this.sink, record);
+  [prepare](name: string) {
+    const target = select(this.sink, name);
+    if (!target) return;
+    return {
+      emit(record: Event) {
+        if (!Object.hasOwn(record.context, "trace_id")) {
+          const origin = reporting.getStore();
+          const id =
+            origin?.span?.traceId ?? traceContext()?.traceId ?? remoteTrace()?.parent.slice(3, 35);
+          if (id) record = { ...record, context: { ...record.context, trace_id: id } };
+        }
+        write(target, record);
+      },
+    };
   }
 }
 

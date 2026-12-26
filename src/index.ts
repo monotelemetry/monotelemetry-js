@@ -17,6 +17,7 @@ export {
 export type Value = string | number | boolean | null | undefined | readonly Value[] | Body;
 export type Body = { readonly [key: string]: Value };
 
+export type EventBody = { readonly [key: string]: Value | Error };
 export type Source = Body;
 
 export interface Event {

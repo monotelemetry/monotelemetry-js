@@ -1,11 +1,18 @@
 import { basename, extname } from "node:path";
 import type { Writable } from "node:stream";
-import { LogStream, type Captured, type Flush, type NativeRecord } from "./adapters.js";
+import { types } from "node:util";
+import { LogStream, type Captured, type Flush } from "./adapters.js";
 import { context } from "./context.js";
-import type { Body, Event, Options, Source, Value } from "./index.js";
+import type { Body, Event, EventBody, Options, Output, Source, Value } from "./index.js";
 import { current, runtime, type Emit, type Emitter } from "./runtime.js";
-import { finish, write } from "./sinks.js";
-import { deliver, reporting, traceContext, withSpan, type SpanContext } from "./trace.js";
+import { finish, select, write } from "./sinks.js";
+import { deliver, reporting, traceContext, withSpan } from "./trace.js";
+
+const stdout: Output = {
+  emit(record) {
+    process.stdout.write(JSON.stringify(record) + "\n");
+  },
+};
 
 function origin(source: Source, emit: Emit): Source {
   const caller: { stack?: string } = {};
@@ -21,6 +28,24 @@ function origin(source: Source, emit: Emit): Source {
     location: `${file}:${match[2]}`,
     ...source,
   };
+}
+
+function eventBody(body: EventBody): Body {
+  const fields = { ...body };
+  for (const key of Object.keys(fields)) {
+    const value = fields[key];
+    if (!types.isNativeError(value)) continue;
+    const error: Record<string, Value> = {
+      name: value.name === "Error" ? value.constructor.name : value.name,
+      message: value.message,
+    };
+    if (value.stack) error.stack = value.stack;
+    if ("code" in value && (typeof value.code === "string" || typeof value.code === "number")) {
+      error.code = value.code;
+    }
+    fields[key] = error;
+  }
+  return fields as Body;
 }
 
 function emitter(options: Options): Emitter {
@@ -47,21 +72,11 @@ function emitter(options: Options): Emitter {
     pendingWrites.add(pending);
   }
 
-  function accepts(name: string): boolean {
-    if (closing || reporting.getStore()) return false;
-    if (!sink || typeof sink === "function" || !sink.enabled) return true;
-    return reporting.run({}, () => sink.enabled?.(name) ?? true);
-  }
-
-  function send(record: Event, span: SpanContext | undefined, native?: NativeRecord) {
-    if (closing) return;
-    deliver(
-      () => {
-        if (sink) write(sink, record);
-        else process.stdout.write(JSON.stringify(record) + "\n");
-      },
-      { span, native, trackWrite },
-    );
+  function destination(name: string): Output | undefined {
+    if (closing || reporting.getStore()) return;
+    if (!sink) return stdout;
+    if (typeof sink === "function") return sink;
+    return reporting.run({}, () => select(sink, name));
   }
 
   async function drain(action: "flush" | "shutdown") {
@@ -86,18 +101,20 @@ function emitter(options: Options): Emitter {
     return closing ?? drain("flush");
   }
 
-  function emit(caller: Emit, name: string, body: Body = {}): void {
+  function emit(caller: Emit, name: string, body: EventBody = {}): void {
     try {
-      if (!accepts(name)) return;
-      send(
-        {
-          time: new Date().toISOString(),
-          name,
-          body,
-          source: origin(source, caller),
-          context: context(),
-        },
-        traceContext(),
+      const target = destination(name);
+      if (!target || closing) return;
+      deliver(
+        () =>
+          write(target, {
+            time: new Date().toISOString(),
+            name,
+            body: eventBody(body),
+            source: origin(source, caller),
+            context: context(),
+          }),
+        { span: traceContext(), trackWrite },
       );
     } catch (error) {
       failed(error);
@@ -109,7 +126,8 @@ function emitter(options: Options): Emitter {
     emit,
     capture({ span: trace, native, ...record }: Captured) {
       try {
-        if (!accepts(record.name)) return;
+        const target = destination(record.name);
+        if (!target || closing) return;
         if (trace) {
           record.context = withSpan(record.context, trace);
         }
@@ -130,16 +148,16 @@ function emitter(options: Options): Emitter {
         ) {
           origin.location = `${file}:${line}`;
         }
-        send(
-          {
-            time: record.time,
-            name: record.name,
-            body: record.body,
-            source: origin,
-            context: record.context,
-          },
-          trace,
-          native,
+        deliver(
+          () =>
+            write(target, {
+              time: record.time,
+              name: record.name,
+              body: record.body,
+              source: origin,
+              context: record.context,
+            }),
+          { span: trace, native, trackWrite },
         );
       } catch (error) {
         failed(error);
@@ -159,7 +177,7 @@ function emitter(options: Options): Emitter {
 
 export function createEmitter(options: Options) {
   const app = emitter(options);
-  function emit(name: string, body?: Body) {
+  function emit(name: string, body?: EventBody) {
     app.emit(emit, name, body);
   }
   return {
@@ -178,7 +196,7 @@ export function init(options: Options): void {
   runtime.defaultEmitter = emitter(options);
 }
 
-export function event(name: string, body?: Body): void {
+export function event(name: string, body?: EventBody): void {
   current()?.emit(event, name, body);
 }
 

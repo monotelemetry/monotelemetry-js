@@ -128,3 +128,34 @@ test("a full database queue drops the newest event without blocking a second sin
     ],
   );
 });
+
+test("nested filters decide once and native errors remain queryable", async (t) => {
+  const connection = await connect(t);
+  await query(connection, schema);
+  let calls = 0;
+  let evaluated = 0;
+  const sink = new mtel.NameFilterSink(new DuckDBSink(connection), () => calls++ % 2 === 0);
+  const app = mtel.createEmitter({
+    source: { service: "worker" },
+    sink: new mtel.MultiSink(new mtel.TraceIdSink(new mtel.FilterSink(sink, () => true))),
+  });
+  const error = Object.assign(new TypeError("invalid input"), { code: "INVALID" });
+  for (let index = 0; index < 6; ++index) {
+    app.event("task.failed", {
+      index,
+      get error() {
+        ++evaluated;
+        app.event("recursive");
+        return error;
+      },
+    });
+  }
+  await app.shutdown();
+  assert.equal(calls, 6);
+  assert.equal(evaluated, 3);
+  const rows = await query(connection, `
+    SELECT body.index::INT, body.error.name::VARCHAR, body.error.message::VARCHAR,
+           body.error.code::VARCHAR, body.error.stack::VARCHAR
+    FROM events ORDER BY 1`);
+  assert.deepEqual(rows, [0, 2, 4].map((i) => [i, "TypeError", "invalid input", "INVALID", error.stack]));
+});

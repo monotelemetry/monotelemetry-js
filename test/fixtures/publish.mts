@@ -2,7 +2,11 @@ import * as mtel from "@monotelemetry/node";
 
 mtel.init({ source: { service: "comments" } });
 
-function publish(mentions: number) {
+function publish(mentions: number, error?: Error) {
+  if (error) {
+    mtel.event("comment.failed", { error } satisfies mtel.EventBody);
+    return;
+  }
   mtel.event("comment.posted", { characters: 128, mentions });
 }
 

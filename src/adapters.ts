@@ -4,6 +4,7 @@ import { StringDecoder } from "node:string_decoder";
 import { types } from "node:util";
 import type { SpanContext } from "@opentelemetry/api";
 import { context } from "./context.js";
+import { errorFields } from "./errors.js";
 import type { Body, Event, Source, Value } from "./index.js";
 import type { Resource } from "@opentelemetry/resources";
 import type { Emitter } from "./runtime.js";
@@ -41,16 +42,16 @@ function text(value: unknown) {
 
 function captureError(body: Record<string, Value>, info?: Record<PropertyKey, unknown>) {
   if (!info) {
-    const err = body.err as Body | undefined;
+    const err = body.err as Record<string, Value> | undefined;
     if (typeof err?.type !== "string" || typeof err.message !== "string") return;
-    const { type, ...error }: Record<string, Value> = err;
-    if (!Object.hasOwn(error, "name")) error.name = type;
-    else if (error.name !== type) error.type = type;
-    if (Object.hasOwn(body, "error")) {
-      body.err = error;
-      return "err";
-    }
-    body.error = error;
+    let item = err;
+    do {
+      if (!Object.hasOwn(item, "name")) item.name = item.type;
+      if (item.name === item.type) delete item.type;
+      item = item.cause as Record<string, Value>;
+    } while (typeof item?.type === "string" && typeof item.message === "string");
+    if (Object.hasOwn(body, "error")) return "err";
+    body.error = err;
     delete body.err;
     return "error";
   }
@@ -64,18 +65,16 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
     ...(Array.isArray(splat) ? splat : []),
   ].find(types.isNativeError);
   if (!error) return;
-  const name = error.name === "Error" ? error.constructor.name : error.name;
   const key = ["err", "error", "message"].find((key) => info[key] === error);
   const details = key && body[key];
   const fields: Record<string, Value> = {
     ...(details && typeof details === "object" && !Array.isArray(details) ? (details as Body) : {}),
-    name,
-    message: error.message,
+    ...errorFields(error),
   };
   if (key && key !== "message") {
     delete body[key];
   } else {
-    if (body.name === name) delete body.name;
+    if (body.name === fields.name) delete body.name;
     if (body.stack === error.stack) delete body.stack;
     if (typeof body.message !== "string") body.message = error.message;
     if ("code" in error && body.code === error.code) {
@@ -83,7 +82,6 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
       delete body.code;
     }
   }
-  if (error.stack) fields.stack = error.stack;
   const field = Object.hasOwn(body, "error") ? "err" : "error";
   if (Object.hasOwn(body, field)) return fields;
   body[field] = fields;

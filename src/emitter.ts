@@ -5,6 +5,7 @@ import { LogStream, type Captured, type Flush } from "./adapters.js";
 import { BatchSink } from "./batch.js";
 import { context } from "./context.js";
 import { warn } from "./diagnostics.js";
+import { caughtValue } from "./errors.js";
 import type { Body, Event, EventBody, Sink, Source, Value } from "./index.js";
 import { current, runtime, type Emit, type Emitter } from "./runtime.js";
 import { attach, checkSink, finish, select, snapshot } from "./sinks.js";
@@ -15,11 +16,15 @@ type Data<T> = T extends Value ? T
   : T extends object ? { [K in keyof T]: Data<T[K]> }
   : never;
 
-type Input<T, Extra = never> = T extends readonly unknown[] | ((...args: never[]) => unknown) ? never
-  : { [K in keyof T]: Data<T[K]> | Extra };
+type Input<T, Kind extends "source" | "body"> =
+  T extends readonly unknown[] | ((...args: never[]) => unknown) ? never : {
+    [K in keyof T]: Kind extends "source" ? Data<T[K]>
+      : K extends "error" ? unknown
+      : Data<T[K]> | Error;
+  };
 
 export interface Options<T extends object = Source> {
-  source: T & Input<T>;
+  source: T & Input<T, "source">;
   sink?: Sink;
 }
 
@@ -49,16 +54,7 @@ function eventBody(body: EventBody): Body {
   const fields = { ...body };
   for (const key of Object.keys(fields)) {
     const value = fields[key];
-    if (!types.isNativeError(value)) continue;
-    const error: Record<string, Value> = {
-      name: value.name === "Error" ? value.constructor.name : value.name,
-      message: value.message,
-    };
-    if (value.stack) error.stack = value.stack;
-    if ("code" in value && (typeof value.code === "string" || typeof value.code === "number")) {
-      error.code = value.code;
-    }
-    fields[key] = error;
+    if (key === "error" || types.isNativeError(value)) fields[key] = caughtValue(value);
   }
   return fields as Body;
 }
@@ -182,7 +178,7 @@ function emitter<T extends object>(options: Options<T>): Emitter {
 
 export function createEmitter<T extends object>(options: Options<T>) {
   const app = emitter(options);
-  function emit<T extends object>(name: string, body?: T & Input<T, Error>) {
+  function emit<T extends object>(name: string, body?: T & Input<T, "body">) {
     app.emit(emit, name, body as EventBody);
   }
   return {
@@ -201,7 +197,7 @@ export function init<T extends object>(options: Options<T>): void {
   runtime.defaultEmitter = emitter(options);
 }
 
-export function event<T extends object>(name: string, body?: T & Input<T, Error>): void {
+export function event<T extends object>(name: string, body?: T & Input<T, "body">): void {
   current()?.emit(event, name, body as EventBody);
 }
 

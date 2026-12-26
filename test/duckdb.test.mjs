@@ -168,6 +168,39 @@ test("nested filters decide once and native errors remain queryable", async (t) 
   assert.deepEqual(rows, [0, 2, 4].map((i) => [i, "TypeError", "invalid input", "INVALID", error.stack]));
 });
 
+test("caught values and bounded error chains survive a DuckDB round trip", async (t) => {
+  const connection = await connect(t);
+  await query(connection, schema);
+  const app = mtel.createEmitter({ source: {}, sink: new DuckDBSink(connection) });
+  const root = Object.assign(new TypeError("offline"), { code: "ECONNREFUSED", socket: {} });
+  const error = new Error("send failed", { cause: root });
+  root.cause = error;
+  const circular = {};
+  circular.self = circular;
+  let deep = new Error("root");
+  for (let i = 0; i < 100; i++) deep = new Error("retry", { cause: deep });
+  const failed = new Error("workers failed", { cause: [new TypeError("worker offline")] });
+  const inputs = [error, "closed", { status: 503 }, 42n, circular, deep, failed];
+  mtel.scope({ job_id: "J1" }).run(() => {
+    inputs.forEach((error, index) => app.event("job.failed", { index, error }));
+  });
+  await app.shutdown();
+  const rows = await query(connection, `
+    SELECT to_json(body) FROM events WHERE context.job_id = 'J1' ORDER BY body.index::INT`);
+  const errors = rows.map(([row]) => JSON.parse(row).error);
+  assert.equal(errors.length, inputs.length);
+  assert.deepEqual(errors[0], {
+    name: "Error", message: error.message, stack: error.stack,
+    cause: { name: "TypeError", message: root.message, stack: root.stack, code: root.code },
+  });
+  assert.equal(root.cause, error);
+  assert.deepEqual(errors.slice(1, 5), ["closed", { status: 503 }, "42", "[Unserializable]"]);
+  let count = 0;
+  for (let item = errors[5]; item; item = item.cause) count++;
+  assert.equal(count, 8);
+  assert.equal(errors[6].cause[0].message, "worker offline");
+});
+
 test("a short-lived process delivers its last DuckDB batch on natural exit", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "monotelemetry-duckdb-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

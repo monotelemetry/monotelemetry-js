@@ -657,6 +657,40 @@ test("captured logs share field paths before and after OTLP projection", async (
   }
 });
 
+test("native events, Winston and Pino retain structured causes through OTLP", async (t) => {
+  const { logs, endpoint } = await collector(t);
+  const output = collectorSink(t, endpoint);
+  const records = [];
+  const sdk = mtel.createEmitter({
+    source: { service: "files" },
+    sink: new mtel.MultiSink(output.sink, { emit(record) { records.push(record); } }),
+  });
+  const logger = winston.createLogger({
+    format: winston.format.json(),
+    transports: [new winston.transports.Stream({ stream: sdk.logStream() })],
+  });
+  t.after(() => logger.close());
+  const pinoLogger = pino({ serializers: { err: pino.stdSerializers.errWithCause } }, sdk.logStream());
+  const cause = runInNewContext('new TypeError("invalid path", { cause: "empty" })');
+  const error = new Error("read failed", { cause });
+  sdk.event("read.failed", { error });
+  logger.error("read failed", { error });
+  pinoLogger.error({ err: error }, "read failed");
+  await sdk.shutdown();
+  await output.flush();
+  assert.equal(records.length, 3);
+  assert.deepEqual(records[0].body.error, records[1].body.error);
+  assert.equal(records[0].body.error.cause.cause, "empty");
+  assert.equal(logs.length, 3);
+  for (const log of logs) {
+    const body = attributes(log)["body.error"].kvlistValue;
+    const inner = attributes(attributes(body).cause.kvlistValue);
+    assert.equal(inner.name.stringValue, "TypeError");
+    assert.equal(inner.message.stringValue, "invalid path");
+    assert.equal(inner.type, undefined);
+  }
+});
+
 test("Winston metadata leaves explicit error and level fields in place", async (t) => {
   const { logs, endpoint } = await collector(t);
   const records = [];

@@ -1,6 +1,6 @@
 {
   "name": "@monotelemetry/node",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "description": "Structured events with scoped context for Node.js.",
   "license": "Apache-2.0",
   "repository": {

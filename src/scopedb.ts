@@ -2,13 +2,12 @@ import type { AppendStream, AppendStreamBuilder, Client } from "scopedb";
 import {
   batchSize,
   intervalMs,
-  maxQueueSize,
-  maxBufferedBytes,
+  queueLimits,
   tableName,
   type SinkOptions,
 } from "./batch.js";
 import { warn } from "./diagnostics.js";
-import { deliver } from "./trace.js";
+import { deliver } from "./runtime.js";
 import type { Event, Sink } from "./index.js";
 
 export class ScopeDBSink implements Sink {
@@ -16,7 +15,8 @@ export class ScopeDBSink implements Sink {
   #stream?: AppendStream<"continue">;
   #shutdown?: Promise<void>;
 
-  constructor(client: Client, { table = "events" }: SinkOptions = {}) {
+  constructor(client: Client, { table = "events", ...options }: SinkOptions = {}) {
+    const { maxQueueSize, maxBufferedBytes } = queueLimits(options);
     const [name, schema, database] = tableName(table, 3).split(".").reverse();
     this.#builder = client
       .table(name!, { database, schema })
@@ -34,7 +34,11 @@ export class ScopeDBSink implements Sink {
   }
 
   emit(record: Event): void {
-    if (!this.#shutdown) {
+    if (this.#shutdown) {
+      warn("ScopeDB dropped an event because the sink is closed");
+      return;
+    }
+    try {
       this.#stream ??= deliver(() => this.#builder.build());
       const accepted = this.#stream.trySend({
         time: record.time,
@@ -44,6 +48,8 @@ export class ScopeDBSink implements Sink {
         context: record.context,
       });
       if (!accepted) warn("ScopeDB dropped an event before sending it");
+    } catch (error) {
+      warn("ScopeDB failed to enqueue an event", error);
     }
   }
 

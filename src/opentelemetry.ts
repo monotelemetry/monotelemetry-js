@@ -1,11 +1,30 @@
 import { isDeepStrictEqual } from "node:util";
-import { ROOT_CONTEXT, trace, type Context, type LoggerProvider } from "@opentelemetry/api";
+import { ROOT_CONTEXT, trace, type Context } from "@opentelemetry/api";
 import type { Resource } from "@opentelemetry/resources";
-import { pinoLevels, type NativeLogger } from "./adapters.js";
-import { reporting } from "./trace.js";
+import { pinoLevels, type NativeLogger, type NativeRecord } from "./adapters.js";
+import { reporting } from "./runtime.js";
+import { TraceIdWrapper } from "./trace-id.js";
+import { currentSpan, suppressDeliveryTracing } from "./trace.js";
 import type { Event, Sink, Source, Value } from "./index.js";
 
 export { spanProcessor } from "./spans.js";
+
+export class TraceIdSink extends TraceIdWrapper {
+  constructor(sink: Sink) {
+    super(sink);
+    suppressDeliveryTracing();
+  }
+
+  protected traceId() {
+    return currentSpan()?.traceId;
+  }
+}
+
+interface LoggerProvider {
+  getLogger(name: string, version?: string, options?: { schemaUrl?: string }): {
+    emit(record: unknown): void;
+  };
+}
 
 interface LogRecordProcessor {
   onEmit(record: unknown, context?: Context): void;
@@ -94,7 +113,7 @@ function resourceValue(name: string, value: unknown) {
   return value;
 }
 
-function resourceAttributes(source: Source, detected?: Resource) {
+function resourceAttributes(source: Source, detected?: NativeRecord["resource"]) {
   const fields = { ...detected?.attributes };
   for (const [key, name] of resourceNames) {
     const value =
@@ -108,16 +127,18 @@ function resourceAttributes(source: Source, detected?: Resource) {
 }
 
 export class OpenTelemetrySink implements Sink {
-  constructor(
-    private readonly provider: LoggerProvider,
-    private readonly resource?: Resource,
-  ) {}
+  private resource?: Resource;
+
+  constructor(private readonly provider: LoggerProvider) {
+    suppressDeliveryTracing();
+  }
 
   static fromProcessor(processor: LogRecordProcessor) {
     const { resourceFromAttributes } =
       require("@opentelemetry/resources") as typeof import("@opentelemetry/resources");
     const { LoggerProvider: SdkLoggerProvider } =
       require("@opentelemetry/sdk-logs") as typeof import("@opentelemetry/sdk-logs");
+    suppressDeliveryTracing();
     let last: OpenTelemetrySink | undefined;
     const flush = () => processor.forceFlush();
     return {
@@ -133,7 +154,8 @@ export class OpenTelemetrySink implements Sink {
         ) {
           const resource = resourceFromAttributes(attributes, { schemaUrl: detected?.schemaUrl });
           const provider = new SdkLoggerProvider({ resource, processors: [processor] });
-          last = new OpenTelemetrySink(provider, resource);
+          last = new OpenTelemetrySink(provider);
+          last.resource = resource;
         }
         last.emit(record);
       },
@@ -141,7 +163,8 @@ export class OpenTelemetrySink implements Sink {
   }
 
   emit(record: Event) {
-    const { span, native } = reporting.getStore() ?? {};
+    const native = reporting.getStore()?.native;
+    const span = currentSpan();
     const scope = native?.scope;
     const logger = this.provider.getLogger(scope?.name ?? "monotelemetry", scope?.version, scope);
     const ctx = span ? trace.setSpanContext(ROOT_CONTEXT, span) : ROOT_CONTEXT;
@@ -210,8 +233,8 @@ export class OpenTelemetrySink implements Sink {
       const file = location[1]!;
       const line = Number(location[2]);
       if (file.trim() && !/:\d*$/.test(file) && Number.isSafeInteger(line) && line > 0) {
-        fields["code.file.path"] ??= file;
-        fields["code.line.number"] ??= line;
+        if (!Object.hasOwn(fields, "code.file.path")) fields["code.file.path"] = file;
+        if (!Object.hasOwn(fields, "code.line.number")) fields["code.line.number"] = line;
         if (fields["code.file.path"] === file && fields["code.line.number"] === line)
           delete local.code_location;
       }

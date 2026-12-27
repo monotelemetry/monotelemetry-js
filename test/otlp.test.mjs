@@ -1,3 +1,4 @@
+import { resourceFromAttributes } from "@opentelemetry/resources";
 import { collectorSink } from "./collector.mjs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-proto";
 import { BatchLogRecordProcessor, LoggerProvider } from "@opentelemetry/sdk-logs";
@@ -217,7 +218,10 @@ test("the application owns OTLP transport, partial success and provider shutdown
     url: "http://127.0.0.1:" + server.address().port + "/custom",
   });
   const processor = new BatchLogRecordProcessor({ exporter, scheduledDelayMillis: 60000 });
-  const provider = new LoggerProvider({ processors: [processor] });
+  const provider = new LoggerProvider({
+    resource: resourceFromAttributes({ "service.name": "comments" }),
+    processors: [processor],
+  });
   const app = mtel.createEmitter({ source: { service: "comments" }, sink: new OpenTelemetrySink(provider) });
   app.event("comment.posted");
   await app.shutdown();
@@ -227,6 +231,7 @@ test("the application owns OTLP transport, partial success and provider shutdown
   assert.equal(received.length, 1);
   assert.ok(received[0].includes("comment.posted"));
   assert.ok(received[0].includes("after.close"));
+  assert.ok(received[0].includes("source.service"));
 });
 
 test("API requests and audit records share scoped IDs but use independent exporters", async (t) => {

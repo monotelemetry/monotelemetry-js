@@ -1,10 +1,8 @@
 import { types } from "node:util";
 import { pinoLevels } from "./adapters.js";
-import { remoteTrace } from "./context.js";
 import { warn } from "./diagnostics.js";
 import type { Event, Source } from "./index.js";
-import { runtime } from "./runtime.js";
-import { reporting, traceContext } from "./trace.js";
+import { reporting, runtime } from "./runtime.js";
 
 export interface Sink {
   enabled?(name: string): boolean;
@@ -73,7 +71,7 @@ function enabled(sink: Sink, name: string): boolean {
   return sink.enabled?.(name) ?? true;
 }
 
-const prepare = Symbol.for("@monotelemetry/node.select.v1");
+export const prepare = Symbol.for("@monotelemetry/node.select.v1");
 
 export function select(sink: Sink, name: string): Sink | undefined {
   if (prepare in sink) return (sink as Router)[prepare](name);
@@ -88,7 +86,7 @@ abstract class Router implements Sink {
   }
 }
 
-abstract class Wrapper extends Router {
+export abstract class Wrapper extends Router {
   constructor(readonly sink: Sink) {
     super();
     checkSink(sink);
@@ -182,24 +180,6 @@ export class FilterSink extends Wrapper {
     return {
       emit(record: Event) {
         if (filter.accepts(record)) return target.emit(record);
-      },
-    };
-  }
-}
-
-export class TraceIdSink extends Wrapper {
-  [prepare](name: string) {
-    const target = select(this.sink, name);
-    if (!target) return;
-    return {
-      emit(record: Event) {
-        if (!Object.hasOwn(record.context, "trace_id")) {
-          const origin = reporting.getStore();
-          const id =
-            origin?.span?.traceId ?? traceContext()?.traceId ?? remoteTrace()?.parent.slice(3, 35);
-          if (id) record = { ...record, context: { ...record.context, trace_id: id } };
-        }
-        return target.emit(record);
       },
     };
   }

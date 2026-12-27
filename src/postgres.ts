@@ -1,8 +1,9 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { Client, Pool } from "pg";
 import { BatchSink, jsonArray, tableName, type SinkOptions } from "./batch.js";
 
 export class PostgresSink extends BatchSink {
-  constructor(client: Client | Pool, { table = "events" }: SinkOptions = {}) {
+  constructor(client: Client | Pool, { table = "events", ...options }: SinkOptions = {}) {
     const parts = tableName(table, 2).split(".");
     if (parts.some((part) => part.length > 63))
       throw new TypeError("PostgreSQL identifier too long");
@@ -12,11 +13,25 @@ export class PostgresSink extends BatchSink {
         time timestamptz, name text, body jsonb, source jsonb, context jsonb)`;
     super(
       async (rows) => {
-        const result = await client.query(sql, [jsonArray(rows)]);
-        if (result.rowCount !== rows.length)
-          throw new Error("PostgreSQL did not insert the full batch");
+        const data = jsonArray(rows);
+        for (const wait of [50, 200, 0]) {
+          try {
+            const result = await client.query(sql, [data]);
+            if (result.rowCount !== rows.length)
+              throw new Error("PostgreSQL did not insert the full batch");
+            return;
+          } catch (error) {
+            const code = (error as { code?: string } | null)?.code;
+            if (!wait || (code !== "40001" && code !== "40P01")) throw error;
+            await delay(wait);
+          }
+        }
       },
-      (row) => !row.includes("\\u0000") || !row.replaceAll("\\\\", "").includes("\\u0000"),
+      options,
+      (row) =>
+        row.includes("\\u0000") && row.replaceAll("\\\\", "").includes("\\u0000")
+          ? "NUL in JSON string"
+          : undefined,
     );
   }
 }

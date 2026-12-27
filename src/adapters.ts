@@ -2,13 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { types } from "node:util";
-import type { SpanContext } from "@opentelemetry/api";
 import { context } from "./context.js";
+import { warn } from "./diagnostics.js";
 import { errorFields } from "./errors.js";
 import type { Body, Event, Source, Value } from "./index.js";
-import type { Resource } from "@opentelemetry/resources";
 import type { Emitter } from "./runtime.js";
-import { suppressed, traceContext } from "./trace.js";
 
 export type NativeLogger = "pino" | "winston";
 
@@ -34,14 +32,13 @@ export interface NativeRecord {
   exception?: "error" | "err" | Body;
   level?: string;
   scope: Scope;
-  resource?: Resource;
+  resource?: { attributes: Record<string, unknown>; schemaUrl?: string | undefined };
   attributes: Body;
   droppedAttributesCount?: number;
 }
 
 export type Captured = Omit<Event, "source"> & {
   source?: Source;
-  span: SpanContext | undefined;
   native: NativeRecord;
 };
 
@@ -77,15 +74,20 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
   const key = ["err", "error", "message"].find((key) => info[key] === error);
   const details = key && body[key];
   const fields: Record<string, Value> = {
-    ...(details && typeof details === "object" && !Array.isArray(details) ? (details as Body) : {}),
     ...errorFields(error),
+    ...(details && typeof details === "object" && !Array.isArray(details) ? (details as Body) : {}),
   };
   if (key && key !== "message") {
     delete body[key];
   } else {
     if (body.name === fields.name) delete body.name;
     if (body.stack === error.stack) delete body.stack;
-    if (typeof body.message !== "string") body.message = error.message;
+    if (
+      !Object.hasOwn(body, "message") ||
+      (key === "message" && body.message !== null && typeof body.message === "object")
+    ) {
+      body.message = error.message;
+    }
     if ("code" in error && body.code === error.code) {
       fields.code = body.code;
       delete body.code;
@@ -132,6 +134,7 @@ export class LogStream extends Writable {
   }
 
   #entry(chunk: unknown, more = false): Entry | undefined {
+    const { correlate, suppressed, traceContext } = require("./trace.js") as typeof import("./trace.js");
     if (suppressed()) return;
     const emitter = this.getEmitter();
     if (!emitter) return;
@@ -146,6 +149,8 @@ export class LogStream extends Writable {
     } catch {
       if (more && line && chunk.length <= 8 * 1024 * 1024 && chunk.trimStart().startsWith("{")) {
         this.#partial = { text: chunk, resume: AsyncLocalStorage.snapshot() };
+      } else {
+        warn("LogStream dropped an invalid JSON log record");
       }
       return;
     }
@@ -174,33 +179,31 @@ export class LogStream extends Writable {
     }
     if (line) {
       const defaults = emitter.source;
-      const pid = defaults.processId ?? defaults.process_id ?? defaults["process.pid"];
-      const host = defaults.host ?? defaults["host.name"];
-      if (
-        Number.isSafeInteger(body.pid) &&
-        body.pid > 0 &&
-        (pid === undefined || pid === body.pid)
-      ) {
-        if (pid === undefined) source.process_id = body.pid;
-        delete body.pid;
+      if (Number.isSafeInteger(body.pid) && body.pid > 0) {
+        const key = ["processId", "process_id", "process.pid"].find((k) => Object.hasOwn(defaults, k));
+        if (key === undefined) source.process_id = body.pid;
+        if (key === undefined || defaults[key] === body.pid) delete body.pid;
       }
-      if (text(body.hostname) && (host === undefined || host === body.hostname)) {
-        if (host === undefined) source.host = body.hostname;
-        delete body.hostname;
+      if (text(body.hostname)) {
+        const key = ["host", "host.name"].find((k) => Object.hasOwn(defaults, k));
+        if (key === undefined) source.host = body.hostname;
+        if (key === undefined || defaults[key] === body.hostname) delete body.hostname;
       }
     }
     const exception = captureError(body, info);
     return {
       emitter,
-      record: {
-        name,
-        time: date.toISOString(),
-        native: { logger, scope, level, exception, attributes: {} },
-        source,
-        context: context(),
-        span: traceContext(),
-        body,
-      },
+      record: correlate(
+        {
+          name,
+          time: date.toISOString(),
+          native: { logger, scope, level, exception, attributes: {} },
+          source,
+          context: context(),
+          body,
+        },
+        traceContext(),
+      ),
     };
   }
 
@@ -217,6 +220,7 @@ export class LogStream extends Writable {
 
   override end(chunk?: unknown, encoding: BufferEncoding | (() => void) = "utf8", cb?: () => void) {
     const entries = chunk == null || typeof chunk === "function" ? chunk : this.#entries(chunk, true);
+    if (this.#partial) warn("LogStream dropped an incomplete JSON log record");
     this.#partial = undefined;
     return typeof encoding === "function"
       ? super.end(entries, encoding)

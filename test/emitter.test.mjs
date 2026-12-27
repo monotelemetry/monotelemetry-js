@@ -267,11 +267,6 @@ test("checking a name cannot feed diagnostic events back to the same emitter", (
   assert.deepEqual(received, ["task.started"]);
 });
 
-test("obsolete output settings fail before recording events", () => {
-  assert.throws(() => mtel.createEmitter({ source: {}, otlp: {} }), /OpenTelemetrySink/);
-  assert.throws(() => mtel.createEmitter({ source: {}, captureLocation: false }), /locations/);
-});
-
 test("a local emitter requires a sink and leaves service unset unless supplied", async () => {
   assert.throws(() => mtel.createEmitter({ source: {} }), /sink/);
   const rows = [];
@@ -439,4 +434,20 @@ test("terminal keeps domain levels, escapes newlines and recognizes native log l
   assert.doesNotMatch(lines[0], /service=/);
   assert.match(lines[1], / WARN  log msg="late"/);
   assert.doesNotMatch(lines[1], /level=/);
+});
+
+test("log diagnostics ignore split records and never print malformed input", async (t) => {
+  const stderr = captureDiagnostics(t);
+  const seen = [];
+  const app = mtel.createEmitter({ source: {}, sink: { emit: (record) => seen.push(record.name) } });
+  const stream = app.logStream();
+  stream.write('{"event":"work.');
+  stream.write('started"}\n');
+  assert.equal(stderr(), "");
+  stream.write('{"private record"}\n{"private record"}\n');
+  stream.end('{"event":"work.finished"}\n');
+  await app.shutdown();
+  assert.deepEqual(seen, ["work.started", "work.finished"]);
+  assert.equal(stderr().match(/invalid JSON log record/g)?.length, 1);
+  assert.doesNotMatch(stderr(), /private record/);
 });

@@ -4,6 +4,7 @@ import { gunzipSync } from "node:zlib";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { isTracingSuppressed } from "@opentelemetry/core";
 import * as mtel from "@monotelemetry/node";
+import * as otel from "@monotelemetry/node/opentelemetry";
 import { ScopeDBSink } from "@monotelemetry/node/scopedb";
 import { context, ROOT_CONTEXT, trace } from "otel-api-1-9";
 import { Client } from "scopedb";
@@ -21,7 +22,7 @@ test("OTel 1.9 context correlates events and suppresses database requests", asyn
   });
   const app = mtel.createEmitter({
     source: { service: "comments" },
-    sink: new mtel.TraceIdSink(new ScopeDBSink(client)),
+    sink: new otel.TraceIdSink(new ScopeDBSink(client)),
   });
   const ids = { traceId: "a".repeat(32), spanId: "b".repeat(16), traceFlags: 1 };
   context.with(trace.setSpanContext(ROOT_CONTEXT, ids), () => app.event("comment.posted"));

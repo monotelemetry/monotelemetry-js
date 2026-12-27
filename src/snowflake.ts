@@ -7,7 +7,7 @@ SELECT TO_TIMESTAMP_NTZ(value:time::VARCHAR, 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"'),
 FROM TABLE(FLATTEN(INPUT => PARSE_JSON(?)))`;
 
 export class SnowflakeSink extends BatchSink {
-  constructor(connection: Connection, { table = "events" }: SinkOptions = {}) {
+  constructor(connection: Connection, { table = "events", ...options }: SinkOptions = {}) {
     const target = tableName(table, 3);
     super(async (rows) => {
       await new Promise<void>((resolve, reject) => {
@@ -21,6 +21,6 @@ export class SnowflakeSink extends BatchSink {
           },
         });
       });
-    });
+    }, options);
   }
 }

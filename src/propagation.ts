@@ -3,19 +3,23 @@ import { EventEmitter } from "node:events";
 import type { IncomingHttpHeaders } from "node:http";
 import { unescape } from "node:querystring";
 import { toUSVString } from "node:util";
-import { bind, context, metadata, remoteTrace, type Fields, type Remote } from "./context.js";
-import { traceContext } from "./trace.js";
+import { bind, context, metadata, type Fields } from "./context.js";
+import { forwarded } from "./runtime.js";
+
+type Remote = { parent: string; state?: string };
+
+function remoteTrace() {
+  return forwarded.getStore() as Remote | undefined;
+}
+
+export function incomingTraceId() {
+  return remoteTrace()?.parent.slice(3, 35);
+}
 
 type Carrier = Headers | IncomingHttpHeaders;
 type Initial = ConstructorParameters<typeof Headers>[0];
 const token = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-const reserved = new Set(["traceId", "spanId", "traceFlags", "trace_id", "span_id", "trace_flags"]);
-
 const invalidValue = /[^\x21-\x7e]|["\\,;]|%(?![a-f0-9]{2})/i;
-
-function validKey(key: string) {
-  return token.test(key) && !reserved.has(key) && !/^(traceparent|tracestate)$/i.test(key);
-}
 
 function properties(parts: string[]) {
   let suffix = "";
@@ -77,7 +81,7 @@ function remoteFrom(headers: Carrier): Remote | undefined {
   return { parent, state: raw && validState(raw) ? raw : undefined };
 }
 
-const lifecycle = new Set(["aborted", "close", "error", "finish", "timeout"]);
+const lifecycle = new Set(["aborted", "close", "data", "drain", "end", "error", "finish", "readable", "timeout"]);
 const tracked = new WeakSet<EventEmitter>();
 
 function bindLifecycle(stream: unknown) {
@@ -110,21 +114,8 @@ function bindLifecycle(stream: unknown) {
   }
 }
 
-export interface PropagationOptions {
-  traceContext?: boolean;
-}
-
-export function propagation(options: PropagationOptions = {}) {
-  if (
-    !options ||
-    typeof options !== "object" ||
-    Array.isArray(options) ||
-    Object.keys(options).some((key) => key !== "traceContext") ||
-    (options.traceContext !== undefined && typeof options.traceContext !== "boolean")
-  ) {
-    throw new TypeError("Expected an options object with an optional boolean traceContext");
-  }
-  const trace = options.traceContext ?? true;
+export function propagation() {
+  if (arguments.length) throw new TypeError("propagation() takes no options");
 
   function decode(headers: Carrier, annotations?: Map<string, string>): Fields {
     const raw = header(headers, "baggage");
@@ -138,7 +129,7 @@ export function propagation(options: PropagationOptions = {}) {
       const index = pair.indexOf("=");
       if (index < 1) continue;
       const key = pair.slice(0, index).replace(/^[ \t]+|[ \t]+$/g, "");
-      if (!validKey(key) || Object.hasOwn(local, key)) continue;
+      if (!token.test(key) || Object.hasOwn(local, key)) continue;
       const value = pair.slice(index + 1).replace(/^[ \t]+|[ \t]+$/g, "");
       if (invalidValue.test(value)) continue;
       const suffix = properties(parts);
@@ -165,7 +156,7 @@ export function propagation(options: PropagationOptions = {}) {
     let count = members.length;
     for (const key of Object.keys(values).sort()) {
       if (count >= 64) break;
-      if (!validKey(key) || names.has(key) || !Object.hasOwn(values, key)) continue;
+      if (!token.test(key) || names.has(key) || !Object.hasOwn(values, key)) continue;
       const value = values[key]!;
       if (key.length + value.length + 1 > 8192 - bytes) continue;
       const member =
@@ -184,13 +175,7 @@ export function propagation(options: PropagationOptions = {}) {
     const value = baggage(headers.get("baggage"));
     if (value) headers.set("baggage", value);
     const remote = remoteTrace();
-    if (
-      trace &&
-      remote &&
-      !headers.has("traceparent") &&
-      !headers.has("tracestate") &&
-      !traceContext()
-    ) {
+    if (remote && !headers.has("traceparent") && !headers.has("tracestate")) {
       headers.set("traceparent", remote.parent);
       if (remote.state) headers.set("tracestate", remote.state);
     }
@@ -200,7 +185,7 @@ export function propagation(options: PropagationOptions = {}) {
   function receive(headers: Carrier) {
     const annotations = new Map<string, string>();
     const fields = decode(headers, annotations);
-    return bind(fields, trace ? remoteFrom(headers) : undefined, annotations);
+    return bind(fields, remoteFrom(headers), annotations);
   }
 
   return {

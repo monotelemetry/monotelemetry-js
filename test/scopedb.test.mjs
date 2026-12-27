@@ -11,6 +11,7 @@ import { gunzipSync } from "node:zlib";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { isTracingSuppressed } from "@opentelemetry/core";
 import * as mtel from "@monotelemetry/node";
+import * as otel from "@monotelemetry/node/opentelemetry";
 import { ScopeDBSink } from "@monotelemetry/node/scopedb";
 import { context } from "@opentelemetry/api";
 import { ROOT_CONTEXT, trace } from "otel-api-1-9";
@@ -77,7 +78,7 @@ test("OTel correlates spans from 1.9 instrumentation and skips database and coll
   const output = collectorSink(t, "http://127.0.0.1:" + collector.address().port);
   const app = mtel.createEmitter({
     source: { service: "comments" },
-    sink: new mtel.MultiSink(output.sink, new mtel.TraceIdSink(sink)),
+    sink: new mtel.MultiSink(output.sink, new otel.TraceIdSink(sink)),
   });
   const ids = { traceId: "a".repeat(32), spanId: "b".repeat(16) };
   context.with(trace.setSpanContext(ROOT_CONTEXT, { ...ids, traceFlags: 1 }), () => {

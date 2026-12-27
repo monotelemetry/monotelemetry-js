@@ -1,17 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { SpanContext } from "@opentelemetry/api";
 import type { Captured, Flush, NativeRecord } from "./adapters.js";
-import type { Fields, Remote } from "./context.js";
+import type { Fields } from "./context.js";
 import type { EventBody, Sink, Source } from "./index.js";
 
 interface Bindings {
   fields: Fields;
   metadata?: ReadonlyMap<string, string>;
-  remote?: Remote;
 }
 
-export interface Origin {
-  span?: SpanContext;
+interface Origin {
   native?: NativeRecord;
 }
 
@@ -28,13 +25,13 @@ export interface Emitter {
 
 interface Runtime {
   active: AsyncLocalStorage<Bindings>;
+  forwarded?: AsyncLocalStorage<unknown>;
   reporting: AsyncLocalStorage<Origin>;
   local: AsyncLocalStorage<Emitter>;
   defaultEmitter?: Emitter;
+  withoutInstrumentation?: <T>(write: () => T) => T;
   children: WeakMap<object, readonly Sink[]>;
   owners?: WeakMap<Sink, number>;
-  api?: () => typeof import("@opentelemetry/api");
-  core?: () => typeof import("@opentelemetry/core");
 }
 
 const key = Symbol.for("@monotelemetry/node.runtime.v1");
@@ -46,6 +43,15 @@ export const runtime: Runtime = (host[key] ??= {
   local: new AsyncLocalStorage<Emitter>(),
   children: new WeakMap<object, readonly Sink[]>(),
 });
+
+export const { reporting } = runtime;
+export const forwarded = (runtime.forwarded ??= new AsyncLocalStorage<unknown>());
+
+export function deliver<T>(write: () => T): T {
+  return reporting.run({}, () =>
+    runtime.withoutInstrumentation ? runtime.withoutInstrumentation(write) : write(),
+  );
+}
 
 export function current() {
   return runtime.local.getStore() ?? runtime.defaultEmitter;

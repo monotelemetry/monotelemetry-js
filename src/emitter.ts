@@ -3,13 +3,12 @@ import type { Writable } from "node:stream";
 import { types } from "node:util";
 import { LogStream, type Captured, type Flush } from "./adapters.js";
 import { BatchSink } from "./batch.js";
-import { context, scope } from "./context.js";
+import { context, scope, type ScopeFields } from "./context.js";
 import { warn } from "./diagnostics.js";
 import { caughtValue } from "./errors.js";
 import type { Body, Event, EventBody, Sink, Source, Value } from "./index.js";
-import { current, runtime, type Emit, type Emitter } from "./runtime.js";
+import { current, reporting, runtime, type Emit, type Emitter } from "./runtime.js";
 import { attach, checkSink, finish, select, snapshot, TerminalSink } from "./sinks.js";
-import { deliver, reporting, traceContext, withSpan } from "./trace.js";
 
 type Data<T> = T extends Value ? T
   : T extends (...args: never[]) => unknown ? never
@@ -54,12 +53,6 @@ function eventBody(body: EventBody): Body {
 }
 
 function emitter<T extends object>(options: Options<T>): Emitter {
-  if ("otlp" in options) {
-    throw new TypeError("Pass an OpenTelemetrySink from @monotelemetry/node/opentelemetry as the sink");
-  }
-  if ("captureLocation" in options) {
-    throw new TypeError("Source locations are recorded automatically");
-  }
   const { sink } = options;
   checkSink(sink);
   const source = Object.freeze(snapshot((options.source ?? {}) as Source));
@@ -82,7 +75,11 @@ function emitter<T extends object>(options: Options<T>): Emitter {
   }
 
   function destination(name: string): Sink | undefined {
-    if (closing || reporting.getStore()) return;
+    if (reporting.getStore()) return;
+    if (closing) {
+      warn("dropped an event because the emitter is closed");
+      return;
+    }
     return reporting.run({}, () => select(sink, name));
   }
 
@@ -90,7 +87,7 @@ function emitter<T extends object>(options: Options<T>): Emitter {
     for (const pending of processors) pending.delete(flush);
     processors.clear();
     if (pendingWrites.size) await Promise.all(pendingWrites);
-    await deliver(() => finish(outputs, action));
+    await reporting.run({}, () => finish(outputs, action));
   }
 
   function flush() {
@@ -101,16 +98,14 @@ function emitter<T extends object>(options: Options<T>): Emitter {
     try {
       const target = destination(name);
       if (!target || closing) return;
-      deliver(
-        () =>
-          write(target, {
-            time: new Date().toISOString(),
-            name,
-            body: eventBody(body),
-            source: origin(source, caller),
-            context: context(),
-          }),
-        { span: traceContext() },
+      reporting.run({}, () =>
+        write(target, {
+          time: new Date().toISOString(),
+          name,
+          body: eventBody(body),
+          source: origin(source, caller),
+          context: context(),
+        }),
       );
     } catch (error) {
       failed(error);
@@ -120,13 +115,10 @@ function emitter<T extends object>(options: Options<T>): Emitter {
   return {
     source,
     emit,
-    capture({ span: trace, native, ...record }: Captured) {
+    capture({ native, ...record }: Captured) {
       try {
         const target = destination(record.name);
         if (!target || closing) return;
-        if (trace) {
-          record.context = withSpan(record.context, trace);
-        }
         const origin: Record<string, Value> = {
           component: native.scope.name,
           ...record.source,
@@ -144,16 +136,14 @@ function emitter<T extends object>(options: Options<T>): Emitter {
         ) {
           origin.code_location = `${file}:${line}`;
         }
-        deliver(
-          () =>
-            write(target, {
-              time: record.time,
-              name: record.name,
-              body: record.body,
-              source: origin,
-              context: record.context,
-            }),
-          { span: trace, native },
+        reporting.run({ native }, () =>
+          write(target, {
+            time: record.time,
+            name: record.name,
+            body: record.body,
+            source: origin,
+            context: record.context,
+          }),
         );
       } catch (error) {
         failed(error);
@@ -180,7 +170,7 @@ function handle(app: Emitter) {
     run<T>(work: () => T): T {
       return runtime.local.run(app, work);
     },
-    scope<F extends object>(fields?: F & Record<keyof F, string>) {
+    scope<F extends object | undefined>(...[fields]: [] | [ScopeFields<F>]) {
       const saved = scope(fields === undefined ? {} : fields);
       return {
         run<R>(work: () => R): R {

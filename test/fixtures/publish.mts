@@ -28,14 +28,26 @@ async function send(id: string) {
   }
 }
 
-for (const id of ["A", "B"]) {
-  const request = worker.scope({ request_id: id });
-  queue.push(() => request.run(() => send(id)));
+interface RequestIds {
+  request_id: string;
+  batch_id?: string | undefined;
 }
-await mtel.scope({ request_id: "A" }).run(drain);
+
+const requests: RequestIds[] = [
+  { request_id: "A", batch_id: "Q1" },
+  { request_id: "B", batch_id: undefined },
+];
+for (const ids of requests) {
+  const request = worker.scope(ids);
+  queue.push(() => request.run(() => send(ids.request_id)));
+}
+function drainFrom(trigger: { request_id: string } | { batch_id: string }) {
+  return mtel.scope(trigger).run(drain);
+}
+await drainFrom({ batch_id: "Q1" });
 await worker.shutdown();
 assert.deepEqual(records.map((row) => [row.name, row.context]), [
-  ["send.completed", { request_id: "A" }],
+  ["send.completed", { request_id: "A", batch_id: "Q1" }],
   ["send.failed", { request_id: "B" }],
   ["retry.queued", { request_id: "B" }],
   ["worker.idle", {}],

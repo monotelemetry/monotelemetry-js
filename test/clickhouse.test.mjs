@@ -188,7 +188,7 @@ test("rejections and timeouts reach stderr without logging the payload", async (
   app.event("invalid", { value: 1n });
   app.event("posted");
   await app.flush();
-  assert.match(stderr(), /invalid or oversized.*\n.*timed out/);
+  assert.match(stderr(), /JSON encoding failed.*\n.*timed out/);
   assert.doesNotMatch(stderr(), /local-test-key|private address|private detail/);
   await app.flush();
   await app.shutdown();

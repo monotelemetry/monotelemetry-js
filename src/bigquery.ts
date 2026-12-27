@@ -1,8 +1,8 @@
 import type { Table } from "@google-cloud/bigquery";
-import { BatchSink } from "./batch.js";
+import { BatchSink, type QueueOptions } from "./batch.js";
 
 export class BigQuerySink extends BatchSink {
-  constructor(table: Table) {
+  constructor(table: Table, options: QueueOptions = {}) {
     super(async (rows) => {
       let batch: Record<string, string>[] = [];
       let bytes = 0;
@@ -26,6 +26,6 @@ export class BigQuerySink extends BatchSink {
         bytes += size;
       }
       await table.insert(batch, { partialRetries: 0 });
-    });
+    }, options);
   }
 }

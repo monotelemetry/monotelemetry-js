@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { request } from "node:http";
 import { test } from "node:test";
 import express from "express";
 import * as mtel from "@monotelemetry/node";
@@ -57,7 +58,7 @@ test("an HTTP relay forwards new keys and preserves local and explicit fields", 
     source: { service: "comments" },
     sink: { emit(event) { events.push(event); } },
   });
-  const reserved = ["traceId", "spanId", "traceFlags", "trace_id", "span_id", "trace_flags"];
+  const traceKeys = ["traceId", "spanId", "traceFlags", "trace_id", "span_id", "trace_flags"];
   const accept = mtel.propagation();
   const forward = mtel.propagation();
   const request = forward.fetch();
@@ -78,7 +79,7 @@ test("an HTTP relay forwards new keys and preserves local and explicit fields", 
         .scope({
           comment_id: "C9",
           note: "x\ud800",
-          ...Object.fromEntries(reserved.map((key) => [key, "local"])),
+          ...Object.fromEntries(traceKeys.map((key) => [key, "local"])),
         })
         .run(() => request(origin + "/inbox", { headers: { baggage: "post_id=explicit" } }));
       emitter.event("comment.posted");
@@ -93,26 +94,32 @@ test("an HTTP relay forwards new keys and preserves local and explicit fields", 
     headers: {
       baggage: [
         "user_id=external;remote,tenant=T1;origin=edge;flag,post_id=P42;flag,note=%XX",
-        ...reserved.map((key) => key + "=ignored"),
+        ...traceKeys.map((key) => key + "=remote"),
       ].join(","),
     },
   });
   assert.match(baggage[0], /user_id=local/);
   assert.match(baggage[0], /tenant=T1;origin=edge;flag/);
   assert(!baggage[0].includes(";remote"));
-  for (const key of reserved) assert(!baggage[0].includes(key + "="));
+  for (const key of traceKeys) assert(baggage[0].includes(key + "=local"));
   assert.deepEqual(await response.json(), {
     comment_id: "C9",
     user_id: "local",
     tenant: "T1",
     post_id: "explicit",
     note: "x\ufffd",
+    ...Object.fromEntries(traceKeys.map((key) => [key, "local"])),
   });
   assert.deepEqual(
     events.map((event) => event.name),
     ["comment.accepted", "inbox.opened", "comment.posted"],
   );
-  assert.deepEqual(events[0].context, { user_id: "local", tenant: "T1", post_id: "P42" });
+  assert.deepEqual(events[0].context, {
+    user_id: "local",
+    tenant: "T1",
+    post_id: "P42",
+    ...Object.fromEntries(traceKeys.map((key) => [key, "remote"])),
+  });
   assert.deepEqual(events[2].context, events[0].context);
   const oversized = await mtel
     .scope({ note: "x".repeat(8200), comment_id: "C1" })
@@ -168,4 +175,35 @@ test("disconnects keep each HTTP request's IDs and local emitter", { timeout: 10
   }
   assert.equal(rows.length, 2 * ids.length);
   assert.deepEqual(mtel.context(), {});
+});
+
+test("a streamed POST keeps its IDs across separately delivered chunks", { timeout: 10000 }, async (t) => {
+  const app = express();
+  app.use(mtel.propagation().middleware);
+  const first = Promise.withResolvers();
+  app.post("/", (req, res) => {
+    const ids = [];
+    req.on("data", () => {
+      ids.push(mtel.context().request_id);
+      first.resolve();
+    });
+    req.on("end", () => res.json([...ids, mtel.context().request_id]));
+  });
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const req = request({
+    host: "127.0.0.1",
+    port: server.address().port,
+    method: "POST",
+    headers: { baggage: "request_id=R7" },
+  });
+  const response = once(req, "response");
+  req.write("first");
+  await first.promise;
+  req.end("last");
+  const [res] = await response;
+  let body = "";
+  for await (const chunk of res) body += chunk;
+  assert.deepEqual(JSON.parse(body), ["R7", "R7", "R7"]);
 });

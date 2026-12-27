@@ -9,6 +9,8 @@ function reason(error: unknown): string {
   if (code === "ETIMEDOUT" || error.name === "TimeoutError") return "timed out";
   if (code === "ECONNREFUSED") return "connection refused";
   if (code === "ENOTFOUND") return "host not found";
+  if (code === "40001") return "serialization failure after retries, SQLSTATE 40001";
+  if (code === "40P01") return "deadlock after retries, SQLSTATE 40P01";
   if (code === "42501") return "permission denied";
   if (code === "42703") return "column does not exist";
   if (
@@ -19,14 +21,17 @@ function reason(error: unknown): string {
   ) {
     return "table does not exist";
   }
-  if ("httpStatus" in error && Number.isInteger(error.httpStatus)) {
-    return `HTTP ${error.httpStatus}`;
+  const status = "httpStatus" in error ? error.httpStatus : undefined;
+  if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status < 600) {
+    return `HTTP ${status}`;
   }
+  if (error.message === "PostgreSQL did not insert the full batch") return "unexpected row count";
+  if (error.message === "BigQuery row too large") return "row too large";
   if (error.name === "PartialFailureError") return "some rows were rejected";
   return error instanceof TypeError ? "invalid value" : "";
 }
 
-export function warn(message: string, error?: unknown): void {
+export function warn(message: string, error?: unknown, batchSize?: number): void {
   try {
     const detail = reason(error);
     if (detail) message += ` (${detail})`;
@@ -34,6 +39,7 @@ export function warn(message: string, error?: unknown): void {
     if (now < (recent.get(message) ?? 0)) return;
     if (recent.size >= 64) recent.delete(recent.keys().next().value!);
     recent.set(message, now + 60_000);
+    if (batchSize !== undefined) message += ` [batch size: ${batchSize}]`;
     writeSync(2, `MonoTelemetry: ${message}\n`);
   } catch {}
 }

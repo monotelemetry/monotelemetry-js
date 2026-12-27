@@ -1,10 +1,10 @@
 import type { SpanContext } from "@opentelemetry/api";
-import type { Entry, Flush, NativeRecord } from "./adapters.js";
+import type { Captured, Entry, Flush, NativeRecord } from "./adapters.js";
 import { context } from "./context.js";
 import type { createEmitter } from "./emitter.js";
 import { current } from "./runtime.js";
 import type { Body } from "./index.js";
-import { suppressed, traceContext } from "./trace.js";
+import { correlate, suppressed, suppressDeliveryTracing, traceContext } from "./trace.js";
 
 type Time = readonly [number, number];
 type Attributes = Record<string, unknown>;
@@ -62,8 +62,9 @@ function spanBody(span: RecordedSpan) {
 }
 
 export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
+  suppressDeliveryTracing();
   const bound = app?.run(current);
-  const scopes = new WeakMap<object, Entry>();
+  const scopes = new WeakMap<object, Entry & { span?: SpanContext }>();
   const pending = new Set<Flush>();
   let flushing: Promise<void> | undefined;
 
@@ -86,13 +87,13 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
       const attributes = structuredClone(span.attributes) as Body;
       scopes.set(span, {
         emitter,
+        span: traceContext(span.spanContext()),
         record: {
           name: "span.started",
           time: timestamp(span.startTime),
           native: { scope: span.instrumentationScope, resource: span.resource, attributes },
           context: context(),
           body: { ...spanBody(span), ...(Object.keys(attributes).length && { attributes }) },
-          span: traceContext(span.spanContext()),
         },
       });
     },
@@ -102,14 +103,14 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
       scopes.delete(span);
       const { record, emitter } = saved;
       emitter.track(pending);
-      emitter.capture(record);
-      const origin = { context: record.context, span: record.span };
+      const capture = (entry: Captured) => emitter.capture(correlate(entry, saved.span));
+      capture(record);
       const scope = span.instrumentationScope;
       const resource = span.resource;
       for (const event of span.events) {
         const attributes = (event.attributes ?? {}) as Body;
-        emitter.capture({
-          ...origin,
+        capture({
+          context: record.context,
           name: event.name,
           time: timestamp(event.time),
           native: {
@@ -124,8 +125,8 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
       }
       const { droppedAttributesCount, droppedEventsCount, droppedLinksCount } = span;
       const attributes = span.attributes as Body;
-      emitter.capture({
-        ...origin,
+      capture({
+        context: record.context,
         name: "span.ended",
         time: timestamp(span.endTime),
         native: { scope, resource, attributes, droppedAttributesCount },

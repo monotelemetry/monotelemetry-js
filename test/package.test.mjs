@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -48,23 +48,15 @@ test("packaged CommonJS and TypeScript ESM consumers need no optional dependenci
   }
 
   cpSync("test/fixtures", cwd, { recursive: true });
-  execFileSync(
-    process.execPath,
-    [
-      resolve("node_modules/typescript/bin/tsc"),
-      "--target",
-      "ES2022",
-      "--module",
-      "nodenext",
-      "--strict",
-      "--typeRoots",
-      resolve("node_modules/@types"),
-      "--types",
-      "node",
-      "publish.mts",
-    ],
-    { cwd },
-  );
+  const tsc = [
+    resolve("node_modules/typescript/bin/tsc"),
+    "--target", "ES2022",
+    "--module", "nodenext",
+    "--strict",
+    "--typeRoots", resolve("node_modules/@types"),
+    "--types", "node",
+  ];
+  execFileSync(process.execPath, [...tsc, "publish.mts"], { cwd });
   for (const path of ["publish.cjs", "publish.mjs"]) {
     const { status, stdout, stderr } = spawnSync(process.execPath, [path], { cwd, encoding: "utf8" });
     assert.equal(status, 0, stderr);
@@ -81,6 +73,17 @@ test("packaged CommonJS and TypeScript ESM consumers need no optional dependenci
       assert.ok(fields.includes(field), stderr);
     }
   }
+
+  const peers = resolve(cwd, "node_modules/@opentelemetry");
+  mkdirSync(peers, { recursive: true });
+  symlinkSync(resolve("node_modules/otel-api-1-9"), resolve(peers, "api"), "junction");
+  writeFileSync(resolve(cwd, "capture.mts"), `
+import { OpenTelemetrySink, spanProcessor } from "@monotelemetry/node/opentelemetry";
+new OpenTelemetrySink({ getLogger: () => ({ emit() {} }) });
+spanProcessor();
+`);
+  execFileSync(process.execPath, [...tsc, "capture.mts"], { cwd });
+  execFileSync(process.execPath, ["capture.mjs"], { cwd });
 });
 
 test("independent installations share late initialization, context and emitter lifecycle", async (t) => {

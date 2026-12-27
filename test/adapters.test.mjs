@@ -764,6 +764,26 @@ test("Winston metadata leaves explicit error and level fields in place", async (
   assert.equal(logs[0].severityText, "error");
 });
 
+test("log enrichment preserves explicit null and falsy fields", async () => {
+  const records = [];
+  const sdk = mtel.createEmitter({
+    source: { host: null, process_id: null },
+    sink: { emit(event) { records.push(event); } },
+  });
+  const stream = sdk.logStream();
+  for (const message of [null, false, 0, ""]) {
+    stream.write({ message, [Symbol.for("splat")]: [new Error("fallback")] });
+  }
+  stream.end('{"pid":99,"hostname":"remote","msg":"slow"}\n');
+  await sdk.shutdown();
+  assert.deepEqual(records.slice(0, 4).map((row) => row.body.message), [null, false, 0, ""]);
+  assert.equal(records[0].body.error.message, "fallback");
+  assert.equal(records[4].source.process_id, null);
+  assert.equal(records[4].source.host, null);
+  assert.equal(records[4].body.pid, 99);
+  assert.equal(records[4].body.hostname, "remote");
+});
+
 test("Pino preserves process fields that disagree with the configured resource", async (t) => {
   const { groups, logs, endpoint } = await collector(t);
   const records = [];

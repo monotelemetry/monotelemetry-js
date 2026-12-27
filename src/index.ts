@@ -1,14 +1,14 @@
 import type { Fields } from "./context.js";
 
-export { context, scope, type Fields } from "./context.js";
+export { addContext, context, scope, type Fields } from "./context.js";
 export { createEmitter, event, flush, init, logStream, shutdown, type Options } from "./emitter.js";
-export { propagation, type PropagationOptions } from "./propagation.js";
+export { propagation } from "./propagation.js";
+export { TraceIdSink } from "./trace-id.js";
 export type { SinkOptions } from "./batch.js";
 export {
   MultiSink,
   FilterSink,
   TerminalSink,
-  TraceIdSink,
   type Sink,
 } from "./sinks.js";
 

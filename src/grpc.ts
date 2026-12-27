@@ -1,14 +1,17 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   InterceptingCall,
+  type InterceptingListener,
   ServerInterceptingCall,
   type Interceptor,
   type ServerInterceptor,
 } from "@grpc/grpc-js";
 import { scope } from "./context.js";
-import { propagation, type PropagationOptions } from "./propagation.js";
+import { propagation } from "./propagation.js";
 
-export function clientInterceptor(options?: PropagationOptions): Interceptor {
-  const wire = propagation(options);
+export function clientInterceptor(): Interceptor {
+  if (arguments.length) throw new TypeError("The interceptor takes no options");
+  const wire = propagation();
   return (options, nextCall) =>
     new InterceptingCall(nextCall(options), {
       start(metadata, listener, next) {
@@ -19,15 +22,21 @@ export function clientInterceptor(options?: PropagationOptions): Interceptor {
         const headers = wire.inject(initial);
         metadata = metadata.clone();
         for (const [key, value] of headers) {
-          if (value !== initial.get(key)) metadata.set(key, value);
+          if (key === "baggage" || value !== initial.get(key)) metadata.set(key, value);
         }
-        next(metadata, listener);
+        const run = AsyncLocalStorage.snapshot();
+        next(metadata, {
+          onReceiveMetadata: (md) => run(listener.onReceiveMetadata, md),
+          onReceiveMessage: (message) => run(listener.onReceiveMessage, message),
+          onReceiveStatus: (status) => run(listener.onReceiveStatus, status),
+        } satisfies InterceptingListener);
       },
     });
 }
 
-export function serverInterceptor(options?: PropagationOptions): ServerInterceptor {
-  const wire = propagation(options);
+export function serverInterceptor(): ServerInterceptor {
+  if (arguments.length) throw new TypeError("The interceptor takes no options");
+  const wire = propagation();
   class IncomingCall extends ServerInterceptingCall {
     override start(listener: Parameters<ServerInterceptingCall["start"]>[0]) {
       let incoming = scope({});

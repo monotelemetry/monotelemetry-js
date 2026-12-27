@@ -1,9 +1,20 @@
 import type { Context, ContextManager, SpanContext } from "@opentelemetry/api";
-import type { Fields } from "./context.js";
-import { runtime, type Origin } from "./runtime.js";
+import type { Captured, NativeRecord } from "./adapters.js";
+import { reporting, runtime } from "./runtime.js";
 
-export type { SpanContext };
-export const { reporting } = runtime;
+interface TraceHooks {
+  isTracingSuppressed(context: Context): boolean;
+  suppressTracing(context: Context): Context;
+}
+
+interface Peers {
+  api?: () => typeof import("@opentelemetry/api");
+  core?: () => TraceHooks;
+}
+
+const peersKey = Symbol.for("@monotelemetry/node.otel.v1");
+const peersHost = globalThis as typeof globalThis & { [peersKey]?: Peers };
+const peers: Peers = (peersHost[peersKey] ??= {});
 
 function optional<T>(name: string): (() => T) | undefined {
   try {
@@ -16,8 +27,8 @@ function optional<T>(name: string): (() => T) | undefined {
   return () => (loaded ??= require(name) as T);
 }
 
-runtime.api ??= optional("@opentelemetry/api");
-runtime.core ??= optional("@opentelemetry/core");
+peers.api ??= optional("@opentelemetry/api");
+peers.core ??= optional("@opentelemetry/core");
 
 const registryKey = Symbol.for("opentelemetry.js.api.1");
 const host = globalThis as typeof globalThis & {
@@ -32,16 +43,16 @@ function contextManager(api: typeof import("@opentelemetry/api")) {
 
 const marker = Symbol();
 let probe: Context | undefined;
-let hooks: typeof import("@opentelemetry/core") | undefined;
+let hooks: TraceHooks | undefined;
 
 function tracing() {
-  const api = runtime.api?.();
-  if (!api || !runtime.core) return;
+  const api = peers.api?.();
+  if (!api || !peers.core) return;
   const context = contextManager(api);
   if (!hooks) {
     probe ??= api.ROOT_CONTEXT.setValue(marker, true);
     if (!context.with(probe, () => context.active().getValue(marker))) return;
-    hooks = runtime.core();
+    hooks = peers.core();
   }
   return { context, hooks };
 }
@@ -52,15 +63,17 @@ export function suppressed(): boolean {
   return !!active?.hooks.isTracingSuppressed(active.context.active());
 }
 
-export function deliver<T>(write: () => T, origin: Origin = {}): T {
-  const active = tracing();
-  if (!active) return reporting.run(origin, write);
-  const { context, hooks } = active;
-  return context.with(hooks.suppressTracing(context.active()), () => reporting.run(origin, write));
+export function suppressDeliveryTracing() {
+  runtime.withoutInstrumentation ??= (write) => {
+    const active = tracing();
+    if (!active) return write();
+    const { context, hooks } = active;
+    return context.with(hooks.suppressTracing(context.active()), write);
+  };
 }
 
 export function traceContext(span?: SpanContext) {
-  const api = runtime.api?.();
+  const api = peers.api?.();
   if (!api) return;
   span ??= api.trace.getSpanContext(contextManager(api).active());
   if (!span || !api.isSpanContextValid(span)) return;
@@ -69,6 +82,17 @@ export function traceContext(span?: SpanContext) {
   return span;
 }
 
-export function withSpan(fields: Fields, span: SpanContext): Fields {
-  return { trace_id: span.traceId, span_id: span.spanId, ...fields };
+export function currentSpan() {
+  const native = reporting.getStore()?.native as (NativeRecord & { span?: SpanContext }) | undefined;
+  return native ? native.span : traceContext();
+}
+
+export function correlate(record: Captured, span: SpanContext | undefined): Captured {
+  if (!span) return record;
+  const native = { ...record.native, span };
+  return {
+    ...record,
+    native,
+    context: { trace_id: span.traceId, span_id: span.spanId, ...record.context },
+  };
 }

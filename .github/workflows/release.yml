@@ -65,8 +65,5 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '24'
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
-      - run: npm publish "monotelemetry-node-${GITHUB_REF_NAME#v}.tgz" --access public --ignore-scripts
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - run: npm publish "monotelemetry-node-${GITHUB_REF_NAME#v}.tgz" --registry=https://registry.npmjs.org --access public --ignore-scripts

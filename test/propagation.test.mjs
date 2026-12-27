@@ -104,6 +104,27 @@ test("future trace versions and valid vendor state pass through unchanged", () =
   }
 });
 
+test("injection requires room for all missing baggage members", () => {
+  const p = mtel.propagation();
+  const members = Array.from({ length: 63 }, (_, i) => "k" + i + "=x");
+  p.receive({ traceparent: parent }).run(() => mtel.scope({ a: "1", b: "=" }).run(() => {
+    const baggage = members.join(",");
+    assert.deepEqual(Object.fromEntries(p.inject({ baggage })), { baggage, traceparent: parent });
+    members[0] = "a=;origin=edge";
+    const full = p.inject({ baggage: members.join(",") });
+    assert.equal(full.get("baggage"), members.join(",") + ", b=%3D");
+    assert.equal(p.inject(full).get("baggage"), full.get("baggage"));
+
+    const suffix = ", a=1, b=%3D";
+    const prefix = "x=" + "z".repeat(8192 - 2 - suffix.length);
+    assert.equal(p.baggage(prefix), prefix + suffix);
+    assert.equal(p.baggage(prefix + "z"), prefix + "z");
+    mtel.scope({ c: "x".repeat(8193) }).run(() => {
+      assert.deepEqual(Object.fromEntries(p.inject()), { traceparent: parent });
+    });
+  }));
+});
+
 test("baggage byte and member limits apply to the combined header", () => {
   const p = mtel.propagation();
   const full = Array.from({ length: 64 }, (_, i) => `k${i}=ok`).join(",");

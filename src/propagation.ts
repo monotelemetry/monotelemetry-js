@@ -155,14 +155,13 @@ export function propagation() {
     const outgoing = previous ? [previous] : [];
     let count = members.length;
     for (const key of Object.keys(values).sort()) {
-      if (count >= 64) break;
       if (!token.test(key) || names.has(key) || !Object.hasOwn(values, key)) continue;
       const value = values[key]!;
-      if (key.length + value.length + 1 > 8192 - bytes) continue;
+      if (count >= 64 || key.length + value.length + 1 > 8192 - bytes) return previous ?? undefined;
       const member =
         key + "=" + encodeURIComponent(toUSVString(value)) + (annotations?.get(key) ?? "");
       const size = member.length + (count ? 2 : 0);
-      if (bytes + size > 8192) continue;
+      if (bytes + size > 8192) return previous ?? undefined;
       outgoing.push(member);
       bytes += size;
       count++;

@@ -123,9 +123,10 @@ test("an HTTP relay forwards new keys and preserves local and explicit fields", 
   assert.deepEqual(events[2].context, events[0].context);
   const oversized = await mtel
     .scope({ note: "x".repeat(8200), comment_id: "C1" })
-    .run(() => request(origin + "/inbox"));
-  assert.deepEqual(await oversized.json(), { comment_id: "C1" });
-  assert.deepEqual(events.at(-1).context, { comment_id: "C1" });
+    .run(() => request(origin + "/inbox", { headers: { baggage: "post_id=P42;flag" } }));
+  assert.equal(baggage.at(-1), "post_id=P42;flag");
+  assert.deepEqual(await oversized.json(), { post_id: "P42" });
+  assert.deepEqual(events.at(-1).context, { post_id: "P42" });
 });
 
 test("disconnects keep each HTTP request's IDs and local emitter", { timeout: 10000 }, async (t) => {

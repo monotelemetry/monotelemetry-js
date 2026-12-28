@@ -77,3 +77,28 @@ test("JSON write errors are isolated and do not remove application listeners", a
   assert.equal(diagnostics().match(/JSONSink batch write failed/g)?.length, 1);
   assert.doesNotMatch(diagnostics(), /private/);
 });
+
+test("a failed write stays isolated through delayed stream destruction", async (t) => {
+  const diagnostics = captureDiagnostics(t);
+  for (const emitError of [true, false]) {
+    let finishDestroy;
+    const stream = new Writable({
+      write(_chunk, _encoding, callback) {
+        callback(Object.assign(new Error("private driver message"), { code: "ENOSPC" }));
+      },
+      destroy(error, callback) {
+        finishDestroy = () => callback(emitError ? error : null);
+      },
+    });
+    const closed = new Promise((resolve) => stream.once("close", resolve));
+    const app = mtel.createEmitter({ source: {}, sink: new mtel.JSONSink(stream) });
+    app.event("file.uploaded");
+    await app.shutdown();
+    finishDestroy();
+    await closed;
+    assert.equal(stream.listenerCount("error"), 0);
+    assert.equal(stream.listenerCount("close"), 0);
+  }
+  assert.match(diagnostics(), /JSONSink batch write failed \(no space left on device\)/);
+  assert.doesNotMatch(diagnostics(), /private/);
+});

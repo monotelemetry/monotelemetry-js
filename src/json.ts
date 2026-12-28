@@ -28,10 +28,32 @@ export class JSONSink extends BatchSink {
     super(
       (rows) =>
         new Promise<void>((resolve, reject) => {
-          stream.write(rows.join("\n") + "\n", "utf8", (error) => {
-            if (error) reject(error);
-            else resolve();
-          });
+          if (!stream.writable) {
+            reject(stream.errored ?? new Error("Stream is closed"));
+            return;
+          }
+          function detach() {
+            stream.off("error", fail);
+            stream.off("close", fail);
+          }
+          function fail(error: unknown = new Error("Stream is closed")) {
+            detach();
+            reject(error);
+          }
+          stream.once("error", fail);
+          stream.once("close", fail);
+          try {
+            stream.write(rows.join("\n") + "\n", "utf8", (error) => {
+              if (error) {
+                reject(error);
+                return;
+              }
+              detach();
+              resolve();
+            });
+          } catch (error) {
+            fail(error);
+          }
         }),
       options,
     );

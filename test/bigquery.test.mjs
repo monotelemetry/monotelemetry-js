@@ -61,3 +61,19 @@ test("BigQuery emulator stores all event fields", { skip: !endpoint }, async () 
   assert.equal(rows[0].service, "node");
   assert.equal(rows[0].item, "中文");
 });
+
+test("BigQuery skips oversized rows without losing adjacent events or sending empty batches", async (t) => {
+  const stderr = captureDiagnostics(t);
+  const batches = [];
+  const sink = new BigQuerySink({ insert: async (rows) => batches.push(rows.map((row) => row.name)) });
+  const app = mtel.createEmitter({ source: {}, sink });
+  const body = { text: "x".repeat(10_000_000) };
+  app.event("before");
+  app.event("oversized", body);
+  app.event("after");
+  await app.flush();
+  app.event("oversized", body);
+  await app.shutdown();
+  assert.deepEqual(batches, [["before", "after"]]);
+  assert.equal(stderr().match(/oversized event/g)?.length, 1);
+});

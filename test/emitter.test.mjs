@@ -575,7 +575,7 @@ test("JSON values keep their wire representation across async sinks", async () =
   }
 });
 
-test("terminal distinguishes context, hides source and preserves captured log fields", async (t) => {
+test("terminal keeps repeated field names, hides source and preserves captured log fields", async (t) => {
   const lines = [];
   t.mock.method(process.stderr, "write", (line) => {
     lines.push(line);
@@ -589,7 +589,7 @@ test("terminal distinguishes context, hides source and preserves captured log fi
   assert.equal(lines.length, 2);
   assert.match(
     lines[0],
-    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z comment\.posted post_id="local" note="a\\nb" context\.post_id="P42"\n$/,
+    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z comment\.posted post_id="local" note="a\\nb" post_id="P42"\n$/,
   );
   assert.match(lines[1], /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z log level=40 msg="late"\n$/);
 });

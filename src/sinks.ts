@@ -64,7 +64,7 @@ function terminalLabel(value: string) {
   return JSON.stringify(value).slice(1, -1);
 }
 
-/** Write UTC time, event name, body and context.* fields to standard error. */
+/** Write UTC time, event name, body and context fields to standard error. */
 export class TerminalSink implements Sink {
   static {
     immediateEncoders.add(this.prototype.emit);
@@ -72,7 +72,7 @@ export class TerminalSink implements Sink {
 
   /** Whether output includes terminal colors. */
   readonly color: boolean;
-  /** Whether to include source.* fields. Defaults to false. */
+  /** Whether to include source fields. Defaults to false. */
   readonly showSource: boolean;
 
   /**
@@ -106,16 +106,16 @@ export class TerminalSink implements Sink {
     const time = new Date(record.time).toISOString();
     const name = terminalLabel(record.name);
     const parts = this.color ? ["\x1b[2m" + time + "\x1b[0m", "\x1b[1;32m" + name + "\x1b[0m"] : [time, name];
-    const fields = (prefix: string, values: Body) => {
+    const fields = (values: Body) => {
       for (const [key, value] of Object.entries(values)) {
         if (value === undefined) continue;
-        const label = prefix + terminalLabel(key) + "=";
+        const label = terminalLabel(key) + "=";
         parts.push((this.color ? "\x1b[2m" + label + "\x1b[0m" : label) + JSON.stringify(value));
       }
     };
-    fields("", record.body);
-    if (this.showSource) fields("source.", record.source);
-    fields("context.", record.context);
+    fields(record.body);
+    if (this.showSource) fields(record.source);
+    fields(record.context);
     process.stderr.write(parts.join(" ") + "\n");
   }
 }

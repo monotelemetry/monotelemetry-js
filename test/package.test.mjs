@@ -66,15 +66,15 @@ test("packaged CommonJS and TypeScript ESM consumers need no optional dependenci
     const [time, name, ...fields] = stderr.trim().split(" ");
     assert.equal(time, new Date(time).toISOString());
     assert.equal(name, "comment.posted");
-    assert.ok(fields.some((field) => field.startsWith('source.code_location="' + path + ":")));
+    assert.ok(fields.some((field) => field.startsWith('code_location="' + path + ":")));
     for (const field of [
-      'source.service="comments"',
-      'source.component="publish"',
+      'service="comments"',
+      'component="publish"',
       "characters=128",
       "mentions=2",
-      'context.user_id="U7"',
-      'context.post_id="P42"',
-      'context.comment_id="C9"',
+      'user_id="U7"',
+      'post_id="P42"',
+      'comment_id="C9"',
     ]) {
       assert.ok(fields.includes(field), stderr);
     }

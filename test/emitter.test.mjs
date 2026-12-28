@@ -7,6 +7,16 @@ import { TracerProvider } from "@opentelemetry/sdk-trace";
 import * as mtel from "@monotelemetry/node";
 import { spanProcessor } from "@monotelemetry/node/opentelemetry";
 
+test("renaming a body field keeps the same serialization rules", async () => {
+  const records = [];
+  const app = mtel.createEmitter({ source: {}, sink: { emit({ body }) { records.push(body); } } });
+  const detail = { reason: new Error("offline") };
+  app.run(() => mtel.event("retry", { error: detail, cause: detail }));
+  await app.shutdown();
+  assert.equal(records.length, 1);
+  assert.deepEqual(records[0].error, records[0].cause);
+});
+
 test("a local emitter follows async work and restores the enclosing emitter", async (t) => {
   const records = [];
   const options = (service) => ({

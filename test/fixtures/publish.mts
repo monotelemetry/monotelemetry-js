@@ -23,8 +23,9 @@ async function send(id: string) {
     if (id === "B") await Promise.reject(new Error("send failed", { cause: "offline" }));
     mtel.event("send.completed");
   } catch (error) {
+    if (!(error instanceof Error)) throw error;
     mtel.event("send.failed", { error, attempt: 1 });
-    worker.event("retry.queued", { error });
+    worker.event("retry.queued", { cause: error });
   }
 }
 
@@ -52,7 +53,7 @@ assert.deepEqual(records.map((row) => [row.name, row.context]), [
   ["retry.queued", { request_id: "B" }],
   ["worker.idle", {}],
 ]);
-assert.deepEqual(records[1].body.error, records[2].body.error);
+assert.deepEqual(records[1].body.error, records[2].body.cause);
 assert.equal(records[1].body.attempt, 1);
 
 interface Post {

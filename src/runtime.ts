@@ -32,6 +32,7 @@ interface Runtime {
   withoutInstrumentation?: <T>(write: () => T) => T;
   children: WeakMap<object, readonly Sink[]>;
   owners?: WeakMap<Sink, number>;
+  immediateEncoders?: WeakSet<Sink["emit"]>;
 }
 
 const key = Symbol.for("@monotelemetry/node.runtime.v1");
@@ -46,6 +47,7 @@ export const runtime: Runtime = (host[key] ??= {
 
 export const { reporting } = runtime;
 export const forwarded = (runtime.forwarded ??= new AsyncLocalStorage<unknown>());
+export const immediateEncoders = (runtime.immediateEncoders ??= new WeakSet<Sink["emit"]>());
 
 export function deliver<T>(write: () => T): T {
   return reporting.run({}, () =>

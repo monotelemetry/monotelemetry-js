@@ -9,7 +9,11 @@ test("Express and fetch carry all eligible context across concurrent requests", 
   const events = [];
   const emitter = mtel.createEmitter({
     source: { service: "notifications" },
-    sink: { emit(e) { events.push(e); } },
+    sink: {
+      emit(e) {
+        events.push(e);
+      },
+    },
   });
   const wire = mtel.propagation();
   const app = express();
@@ -56,7 +60,11 @@ test("an HTTP relay forwards new keys and preserves local and explicit fields", 
   const events = [];
   const emitter = mtel.createEmitter({
     source: { service: "comments" },
-    sink: { emit(event) { events.push(event); } },
+    sink: {
+      emit(event) {
+        events.push(event);
+      },
+    },
   });
   const traceKeys = ["traceId", "spanId", "traceFlags", "trace_id", "span_id", "trace_flags"];
   const accept = mtel.propagation();
@@ -134,7 +142,14 @@ test("disconnects keep each HTTP request's IDs and local emitter", { timeout: 10
   const wire = mtel.propagation();
   const request = wire.fetch();
   const app = express();
-  const emitter = mtel.createEmitter({ source: {}, sink: { emit(row) { rows.push(row); } } });
+  const emitter = mtel.createEmitter({
+    source: {},
+    sink: {
+      emit(row) {
+        rows.push(row);
+      },
+    },
+  });
   const ids = ["R1", "R2"];
   const closed = new Map(ids.map((id) => [id, Promise.withResolvers()]));
   app.use(wire.middleware);
@@ -144,12 +159,14 @@ test("disconnects keep each HTTP request's IDs and local emitter", { timeout: 10
     res.once("close", removed);
     res.off("close", removed);
     res.on("close", () => emitter.event("request.closed", { id }));
-    emitter.run(() => mtel.scope({ file_id: "F" + id }).run(() => {
-      res.once("close", function () {
-        mtel.event("download.interrupted", { id, finished: this.writableFinished });
-        closed.get(id).resolve();
-      });
-    }));
+    emitter.run(() =>
+      mtel.scope({ file_id: "F" + id }).run(() => {
+        res.once("close", function () {
+          mtel.event("download.interrupted", { id, finished: this.writableFinished });
+          closed.get(id).resolve();
+        });
+      }),
+    );
     res.write("started");
   });
   const server = app.listen(0, "127.0.0.1");
@@ -160,16 +177,23 @@ test("disconnects keep each HTTP request's IDs and local emitter", { timeout: 10
   });
   await once(server, "listening");
   const base = "http://127.0.0.1:" + server.address().port;
-  await Promise.all(ids.map((id) => mtel.scope({ request_id: id }).run(async () => {
-    const controller = new AbortController();
-    const response = await request(base + "/" + id, { signal: controller.signal });
-    await response.body.getReader().read();
-    controller.abort();
-    await closed.get(id).promise;
-  })));
+  await Promise.all(
+    ids.map((id) =>
+      mtel.scope({ request_id: id }).run(async () => {
+        const controller = new AbortController();
+        const response = await request(base + "/" + id, { signal: controller.signal });
+        await response.body.getReader().read();
+        controller.abort();
+        await closed.get(id).promise;
+      }),
+    ),
+  );
   for (const id of ids) {
     const events = rows.filter((row) => row.body.id === id);
-    assert.deepEqual(events.map((row) => row.name), ["request.closed", "download.interrupted"]);
+    assert.deepEqual(
+      events.map((row) => row.name),
+      ["request.closed", "download.interrupted"],
+    );
     assert.deepEqual(events[0].context, { request_id: id });
     assert.deepEqual(events[1].context, { request_id: id, file_id: "F" + id });
     assert.equal(events[1].body.finished, false);

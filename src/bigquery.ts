@@ -5,6 +5,7 @@
 
 import type { Table } from "@google-cloud/bigquery";
 import { BatchSink, type QueueOptions } from "./batch.js";
+import { warn } from "./diagnostics.js";
 
 /** Batch event records for an existing BigQuery table. */
 export class BigQuerySink extends BatchSink {
@@ -38,7 +39,10 @@ export class BigQuerySink extends BatchSink {
           context: JSON.stringify(event.context),
         };
         const size = Buffer.byteLength(JSON.stringify(row)) + 128;
-        if (size > 9_500_000) throw new RangeError("BigQuery row too large");
+        if (size > 9_500_000) {
+          warn("BigQuerySink dropped an oversized event (row limit)");
+          continue;
+        }
         if (bytes + size > 9_500_000) {
           await table.insert(batch, { partialRetries: 0 });
           batch = [];
@@ -47,7 +51,7 @@ export class BigQuerySink extends BatchSink {
         batch.push(row);
         bytes += size;
       }
-      await table.insert(batch, { partialRetries: 0 });
+      if (batch.length) await table.insert(batch, { partialRetries: 0 });
     }, options);
   }
 }

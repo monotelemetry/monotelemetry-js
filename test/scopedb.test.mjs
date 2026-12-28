@@ -42,11 +42,7 @@ test("CommonJS can connect with the ESM ScopeDB client", async (t) => {
   app.event("comment.posted");
   await app.shutdown();
   assert.deepEqual(batches, [
-    [
-      "/v1/catalog/databases/scopedb/schemas/public/tables/comments/ingest",
-      "Bearer test",
-      "comment.posted",
-    ],
+    ["/v1/catalog/databases/scopedb/schemas/public/tables/comments/ingest", "Bearer test", "comment.posted"],
   ]);
 });
 
@@ -147,10 +143,7 @@ test("ScopeDB exports scoped events on flush and shutdown without capturing its 
   );
   for (const batch of batches) {
     assert.equal(batch.method, "POST");
-    assert.equal(
-      batch.path,
-      "/v1/catalog/databases/telemetry/schemas/audit/tables/comments/ingest",
-    );
+    assert.equal(batch.path, "/v1/catalog/databases/telemetry/schemas/audit/tables/comments/ingest");
   }
 });
 

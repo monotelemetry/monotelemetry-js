@@ -37,7 +37,11 @@ export class TraceIdSink extends TraceIdWrapper {
 }
 
 interface LoggerProvider {
-  getLogger(name: string, version?: string, options?: { schemaUrl?: string }): {
+  getLogger(
+    name: string,
+    version?: string,
+    options?: { schemaUrl?: string },
+  ): {
     emit(record: unknown): void;
   };
 }
@@ -107,8 +111,7 @@ function logFields(body: Record<string, Value>, logger: NativeLogger, nativeLeve
     const index = Math.floor(((level - 10) / 60) * count);
     severityNumber = pinoCustomSeverities[Math.max(0, Math.min(index, count - 1))];
   }
-  if (body.level === level && (severityNumber !== undefined || severityText !== undefined))
-    delete body.level;
+  if (body.level === level && (severityNumber !== undefined || severityText !== undefined)) delete body.level;
   if (message != null) delete body[key];
   return {
     severityText,
@@ -120,9 +123,7 @@ function logFields(body: Record<string, Value>, logger: NativeLogger, nativeLeve
 function resourceValue(name: string, value: unknown) {
   if (name === "process.pid") {
     if (typeof value === "string" && /^\d+$/.test(value)) value = Number(value);
-    return typeof value === "number" && Number.isSafeInteger(value) && value > 0
-      ? value
-      : undefined;
+    return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
   }
   if (typeof value !== "string" || !value.trim()) return;
   if (name === "service.name" && /^unknown_service(?::|$)/.test(value)) return;
@@ -331,7 +332,8 @@ export class OpenTelemetrySink implements Sink {
           (key.startsWith("source.") && Object.hasOwn(local, key.slice(7))) ||
           (key.startsWith("context.") && Object.hasOwn(record.context, key.slice(8))) ||
           Object.hasOwn(fields, key)
-        ) continue;
+        )
+          continue;
         fields[key] = value;
         delete attributes[key];
       }

@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  validate:
     if: github.event.created
     runs-on: ubuntu-24.04
     steps:
@@ -32,8 +32,17 @@ jobs:
             exit 1
           fi
           tag="${GITHUB_REF_NAME//./\\.}"
-          if ! grep -Eq "^## $tag \([0-9]{4}-[0-9]{2}-[0-9]{2}\)$" CHANGELOG.md; then
+          if ! heading=$(grep -Em1 "^## $tag \([0-9]{4}-[0-9]{2}-[0-9]{2}\)$" CHANGELOG.md); then
             echo "::error::Missing dated changelog entry for $GITHUB_REF_NAME."
+            exit 1
+          fi
+          if ! awk -v heading="$heading" '
+            active && /^## / { exit }
+            active && NF { found = 1; exit }
+            $0 == heading { active = 1 }
+            END { exit !found }
+          ' CHANGELOG.md; then
+            echo "::error::Empty changelog entry for $GITHUB_REF_NAME."
             exit 1
           fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -43,17 +52,13 @@ jobs:
         run: |
           test "$(node -p 'require("./package.json").name')" = '@monotelemetry/node'
           test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
-      - run: npm ci --ignore-scripts
-      - run: npm test
-      - run: npm pack --ignore-scripts
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: npm-package
-          path: monotelemetry-node-*.tgz
-          if-no-files-found: error
+
+  checks:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
 
   publish:
-    needs: build
+    needs: checks
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -66,4 +71,25 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - run: npm publish "monotelemetry-node-${GITHUB_REF_NAME#v}.tgz" --registry=https://registry.npmjs.org --access public --ignore-scripts
+      - name: Check for an existing release
+        id: registry
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          metadata="$RUNNER_TEMP/release.json"
+          package="monotelemetry-node-$version.tgz"
+          status=$(curl -sS --retry 3 -o "$metadata" -w '%{http_code}' "https://registry.npmjs.org/@monotelemetry%2fnode/$version")
+          case "$status" in
+            404) echo "state=pending" >> "$GITHUB_OUTPUT" ;;
+            200)
+              integrity="sha512-$(openssl dgst -sha512 -binary "$package" | openssl base64 -A)"
+              if ! jq -e --arg integrity "$integrity" '.dist.integrity == $integrity' "$metadata" > /dev/null; then
+                echo "::error::$package differs from the published package."
+                exit 1
+              fi
+              ;;
+            *) echo "::error::Could not check npm (HTTP $status)."; exit 1 ;;
+          esac
+      - name: Publish the package
+        if: steps.registry.outputs.state == 'pending'
+        run: npm publish "monotelemetry-node-${GITHUB_REF_NAME#v}.tgz" --registry=https://registry.npmjs.org --access public --ignore-scripts

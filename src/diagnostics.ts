@@ -7,6 +7,7 @@ function reason(error: unknown): string {
   if (!(error instanceof Error)) return "";
   const code = "code" in error ? error.code : undefined;
   if (code === "ETIMEDOUT" || error.name === "TimeoutError") return "timed out";
+  if (code === "ENOSPC") return "no space left on device";
   if (code === "ECONNREFUSED") return "connection refused";
   if (code === "ENOTFOUND") return "host not found";
   if (code === "40001") return "serialization failure after retries, SQLSTATE 40001";
@@ -26,7 +27,6 @@ function reason(error: unknown): string {
     return `HTTP ${status}`;
   }
   if (error.message === "PostgreSQL did not insert the full batch") return "unexpected row count";
-  if (error.message === "BigQuery row too large") return "row too large";
   if (error.name === "PartialFailureError") return "some rows were rejected";
   return error instanceof TypeError ? "invalid value" : "";
 }

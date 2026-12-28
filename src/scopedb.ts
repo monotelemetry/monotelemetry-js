@@ -4,13 +4,7 @@
  */
 
 import type { AppendStream, AppendStreamBuilder, Client } from "scopedb";
-import {
-  batchSize,
-  intervalMs,
-  queueLimits,
-  tableName,
-  type SinkOptions,
-} from "./batch.js";
+import { batchSize, intervalMs, queueLimits, tableName, type SinkOptions } from "./batch.js";
 import { warn } from "./diagnostics.js";
 import { deliver } from "./runtime.js";
 import type { Event, Sink } from "./index.js";

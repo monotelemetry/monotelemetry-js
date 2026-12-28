@@ -30,7 +30,10 @@ test("PostgreSQL round trip and write diagnostics", { skip: !connectionString },
   const client = new Client({ connectionString });
   await client.connect();
   t.after(() => client.end());
-  const schema = await readFile(new URL(import.meta.resolve("@monotelemetry/node/postgres/schema.sql")), "utf8");
+  const schema = await readFile(
+    new URL(import.meta.resolve("@monotelemetry/node/postgres/schema.sql")),
+    "utf8",
+  );
   await client.query(schema.replace("CREATE TABLE", "CREATE TEMP TABLE"));
   const sink = new PostgresSink(client, { table: "pg_temp.events" });
   const emitter = mtel.createEmitter({ source: { service: "comments" }, sink });
@@ -63,12 +66,15 @@ test("PostgreSQL round trip and write diagnostics", { skip: !connectionString },
 test("async submission waits for queue space and preserves the submitted event", async (t) => {
   const stderr = captureDiagnostics(t);
   const seen = [];
-  const sink = new PostgresSink({
-    async query(_, [rows]) {
-      seen.push(...JSON.parse(rows));
-      return { rowCount: 1 };
+  const sink = new PostgresSink(
+    {
+      async query(_, [rows]) {
+        seen.push(...JSON.parse(rows));
+        return { rowCount: 1 };
+      },
     },
-  }, { maxQueueSize: 1 });
+    { maxQueueSize: 1 },
+  );
   const record = { name: "saved", source: {}, context: {}, body: { id: 1 } };
   sink.emit(record);
   sink.emit(record);
@@ -78,7 +84,10 @@ test("async submission waits for queue space and preserves the submitted event",
   await accepted;
   await sink.shutdown();
   await sink.emitAsync(record);
-  assert.deepEqual(seen.map(r => r.body.id), [1, 2]);
+  assert.deepEqual(
+    seen.map((r) => r.body.id),
+    [1, 2],
+  );
   assert.match(stderr(), /queue is full .*row limit/);
   assert.match(stderr(), /sink is closed/);
 });
@@ -86,13 +95,16 @@ test("async submission waits for queue space and preserves the submitted event",
 test("only final failures are reported and byte pressure is distinct from oversized events", async (t) => {
   const stderr = captureDiagnostics(t);
   let attempts = 0;
-  const sink = new PostgresSink({
-    async query() {
-      ++attempts;
-      if (attempts === 3) return { rowCount: 1 };
-      throw Object.assign(new Error(), { code: attempts < 3 ? "40001" : "ETIMEDOUT" });
+  const sink = new PostgresSink(
+    {
+      async query() {
+        ++attempts;
+        if (attempts === 3) return { rowCount: 1 };
+        throw Object.assign(new Error(), { code: attempts < 3 ? "40001" : "ETIMEDOUT" });
+      },
     },
-  }, { maxBufferedBytes: 64 });
+    { maxBufferedBytes: 64 },
+  );
   sink.emit({ name: "x".repeat(64) });
   sink.emit({ name: "a".repeat(30) });
   sink.emit({ name: "b".repeat(30) });

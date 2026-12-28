@@ -33,7 +33,13 @@ test("BigQuery sends native JSON values through insertAll and reports row errors
 test("BigQuery preserves microseconds from high-resolution span timestamps", async () => {
   const batches = [];
   const sink = new BigQuerySink({ insert: async (rows) => batches.push(rows) });
-  sink.emit({ time: "2026-12-25T07:15:00.123456789Z", name: "span.started", body: {}, source: {}, context: {} });
+  sink.emit({
+    time: "2026-12-25T07:15:00.123456789Z",
+    name: "span.started",
+    body: {},
+    source: {},
+    context: {},
+  });
   await sink.shutdown();
   assert.equal(batches[0][0].time, "2026-12-25T07:15:00.123456Z");
 });
@@ -54,4 +60,20 @@ test("BigQuery emulator stores all event fields", { skip: !endpoint }, async () 
   assert.equal(rows[0].name, "comment.posted");
   assert.equal(rows[0].service, "node");
   assert.equal(rows[0].item, "中文");
+});
+
+test("BigQuery skips oversized rows without losing adjacent events or sending empty batches", async (t) => {
+  const stderr = captureDiagnostics(t);
+  const batches = [];
+  const sink = new BigQuerySink({ insert: async (rows) => batches.push(rows.map((row) => row.name)) });
+  const app = mtel.createEmitter({ source: {}, sink });
+  const body = { text: "x".repeat(10_000_000) };
+  app.event("before");
+  app.event("oversized", body);
+  app.event("after");
+  await app.flush();
+  app.event("oversized", body);
+  await app.shutdown();
+  assert.deepEqual(batches, [["before", "after"]]);
+  assert.equal(stderr().match(/oversized event/g)?.length, 1);
 });

@@ -90,17 +90,22 @@ test("gRPC metadata follows unary and streaming handlers on a shared channel", a
 });
 
 test("outgoing gRPC baggage is a single value even without local additions", async (t) => {
-  const client = await connect(t, { notify: method }, {
-    notify(call, done) {
-      done(null, call.metadata.get("baggage"));
+  const client = await connect(
+    t,
+    { notify: method },
+    {
+      notify(call, done) {
+        done(null, call.metadata.get("baggage"));
+      },
     },
-  });
+  );
   const md = new grpc.Metadata();
   md.add("baggage", "tenant=;origin=edge");
   md.add("baggage", "lib=otel");
-  const send = () => new Promise((resolve, reject) =>
-    client.notify({}, md, (error, result) => error ? reject(error) : resolve(result)),
-  );
+  const send = () =>
+    new Promise((resolve, reject) =>
+      client.notify({}, md, (error, result) => (error ? reject(error) : resolve(result))),
+    );
   assert.deepEqual(await send(), ["tenant=;origin=edge, lib=otel"]);
   assert.deepEqual(await mtel.scope({ tenant: "local", user: "U7" }).run(send), [
     "tenant=;origin=edge, lib=otel, user=U7",
@@ -110,61 +115,94 @@ test("outgoing gRPC baggage is a single value even without local additions", asy
 
 test("cancelled gRPC calls retain the IDs received on their own stream", { timeout: 10000 }, async (t) => {
   const rows = [];
-  const emitter = mtel.createEmitter({ source: {}, sink: { emit(row) { rows.push(row); } } });
+  const emitter = mtel.createEmitter({
+    source: {},
+    sink: {
+      emit(row) {
+        rows.push(row);
+      },
+    },
+  });
   const ids = ["R1", "R2"];
   const cancelled = new Map(ids.map((id) => [id, Promise.withResolvers()]));
   t.after(() => emitter.shutdown());
-  const client = await connect(t, { notify: method }, {
-    notify(call) {
-      const { id } = call.request;
-      call.once("cancelled", () => {
-        emitter.event("delivery.cancelled", { id });
-        cancelled.get(id).resolve();
-      });
-      call.sendMetadata(new grpc.Metadata());
+  const client = await connect(
+    t,
+    { notify: method },
+    {
+      notify(call) {
+        const { id } = call.request;
+        call.once("cancelled", () => {
+          emitter.event("delivery.cancelled", { id });
+          cancelled.get(id).resolve();
+        });
+        call.sendMetadata(new grpc.Metadata());
+      },
     },
-  });
-  await Promise.all(ids.map((id) => mtel.scope({ request_id: id }).run(async () => {
-    const result = Promise.withResolvers();
-    const call = client.notify({ id }, (err) => result.resolve([err.code, mtel.context()]));
-    await once(call, "metadata");
-    call.cancel();
-    assert.deepEqual(await result.promise, [grpc.status.CANCELLED, { request_id: id }]);
-    await cancelled.get(id).promise;
-  })));
+  );
+  await Promise.all(
+    ids.map((id) =>
+      mtel.scope({ request_id: id }).run(async () => {
+        const result = Promise.withResolvers();
+        const call = client.notify({ id }, (err) => result.resolve([err.code, mtel.context()]));
+        await once(call, "metadata");
+        call.cancel();
+        assert.deepEqual(await result.promise, [grpc.status.CANCELLED, { request_id: id }]);
+        await cancelled.get(id).promise;
+      }),
+    ),
+  );
   assert.equal(rows.length, ids.length);
   for (const row of rows) assert.deepEqual(row.context, { request_id: row.body.id });
   assert.deepEqual(mtel.context(), {});
 });
 
-test("responses on one channel restore the caller's scope on success and failure", { timeout: 10000 }, async (t) => {
+test("responses on one channel restore the caller's scope on success and failure", {
+  timeout: 10000,
+}, async (t) => {
   const rows = [];
   const emitter = mtel.createEmitter({
     source: {},
-    sink: new mtel.TraceIdSink({ emit(row) { rows.push(row); } }),
+    sink: new mtel.TraceIdSink({
+      emit(row) {
+        rows.push(row);
+      },
+    }),
   });
   t.after(() => emitter.shutdown());
-  const client = await connect(t, { notify: method }, {
-    async notify(call, done) {
-      await setImmediate();
-      if (call.request.fail) done({ code: grpc.status.FAILED_PRECONDITION });
-      else done(null, mtel.context());
+  const client = await connect(
+    t,
+    { notify: method },
+    {
+      async notify(call, done) {
+        await setImmediate();
+        if (call.request.fail) done({ code: grpc.status.FAILED_PRECONDITION });
+        else done(null, mtel.context());
+      },
     },
-  });
+  );
   const wire = mtel.propagation();
   const calls = Array.from({ length: 8 }, (_, i) => {
     const id = "R" + i;
     const trace = (i + 1).toString(16).padStart(32, "0");
     const fail = i % 2 === 1;
-    return wire.receive({
-      baggage: "request_id=" + id,
-      traceparent: "00-" + trace + "-1111111111111111-01",
-    }).run(() => emitter.run(() => new Promise((resolve) => {
-      client.notify({ fail }, (err, value) => {
-        mtel.event(err ? "delivery.failed" : "delivery.sent", { id, trace });
-        resolve(err?.code ?? value.request_id);
-      });
-    }))).then((result) => assert.equal(result, fail ? grpc.status.FAILED_PRECONDITION : id));
+    return wire
+      .receive({
+        baggage: "request_id=" + id,
+        traceparent: "00-" + trace + "-1111111111111111-01",
+      })
+      .run(() =>
+        emitter.run(
+          () =>
+            new Promise((resolve) => {
+              client.notify({ fail }, (err, value) => {
+                mtel.event(err ? "delivery.failed" : "delivery.sent", { id, trace });
+                resolve(err?.code ?? value.request_id);
+              });
+            }),
+        ),
+      )
+      .then((result) => assert.equal(result, fail ? grpc.status.FAILED_PRECONDITION : id));
   });
   await Promise.all(calls);
   assert.equal(rows.length, calls.length);

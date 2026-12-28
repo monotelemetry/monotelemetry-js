@@ -11,7 +11,14 @@ const source: Deployment = { service: "comments", node: { id: 5, regions: ["east
 const app = mtel.init({ source, sink: new mtel.TerminalSink({ showSource: true }) });
 
 const records: mtel.Event[] = [];
-const worker = mtel.createEmitter({ source, sink: { emit(row) { records.push(row); } } });
+const worker = mtel.createEmitter({
+  source,
+  sink: {
+    emit(row) {
+      records.push(row);
+    },
+  },
+});
 const queue: Array<() => Promise<void>> = [];
 const drain = AsyncLocalStorage.bind(async () => {
   for (const job of queue) await job();
@@ -23,8 +30,9 @@ async function send(id: string) {
     if (id === "B") await Promise.reject(new Error("send failed", { cause: "offline" }));
     mtel.event("send.completed");
   } catch (error) {
+    if (!(error instanceof Error)) throw error;
     mtel.event("send.failed", { error, attempt: 1 });
-    worker.event("retry.queued", { error });
+    worker.event("retry.queued", { cause: error });
   }
 }
 
@@ -46,13 +54,16 @@ function drainFrom(trigger: { request_id: string } | { batch_id: string }) {
 }
 await drainFrom({ batch_id: "Q1" });
 await worker.shutdown();
-assert.deepEqual(records.map((row) => [row.name, row.context]), [
-  ["send.completed", { request_id: "A", batch_id: "Q1" }],
-  ["send.failed", { request_id: "B" }],
-  ["retry.queued", { request_id: "B" }],
-  ["worker.idle", {}],
-]);
-assert.deepEqual(records[1].body.error, records[2].body.error);
+assert.deepEqual(
+  records.map((row) => [row.name, row.context]),
+  [
+    ["send.completed", { request_id: "A", batch_id: "Q1" }],
+    ["send.failed", { request_id: "B" }],
+    ["retry.queued", { request_id: "B" }],
+    ["worker.idle", {}],
+  ],
+);
+assert.deepEqual(records[1].body.error, records[2].body.cause);
 assert.equal(records[1].body.attempt, 1);
 
 interface Post {

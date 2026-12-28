@@ -2,30 +2,31 @@ import { basename, extname } from "node:path";
 import type { Writable } from "node:stream";
 import { types } from "node:util";
 import { LogStream, type Captured, type Flush } from "./adapters.js";
-import { BatchSink } from "./batch.js";
 import { context, scope, type ScopeFields } from "./context.js";
 import { warn } from "./diagnostics.js";
 import { caughtValue } from "./errors.js";
 import type { Body, Event, EventBody, Sink, Source, Value } from "./index.js";
-import { current, reporting, runtime, type Emit, type Emitter } from "./runtime.js";
-import { attach, checkSink, finish, select, snapshot, TerminalSink } from "./sinks.js";
+import { current, immediateEncoders, reporting, runtime, type Emit, type Emitter } from "./runtime.js";
+import { attach, checkSink, finish, select, snapshot } from "./sinks.js";
 
-type Data<T> = T extends Value ? T
-  : T extends (...args: never[]) => unknown ? never
-  : T extends object ? { [K in keyof T]: Data<T[K]> }
-  : never;
+type Data<T> = T extends Value
+  ? T
+  : T extends (...args: never[]) => unknown
+    ? never
+    : T extends object
+      ? { [K in keyof T]: Data<T[K]> }
+      : never;
 
-type Input<T, Kind extends "source" | "body"> =
-  T extends readonly unknown[] | ((...args: never[]) => unknown) ? never : {
-    [K in keyof T]: Kind extends "source" ? Data<T[K]>
-      : K extends "error" ? unknown
-      : Data<T[K]> | Error;
-  };
+type Input<T, Extra = never> = T extends readonly unknown[] | ((...args: never[]) => unknown)
+  ? never
+  : {
+      [K in keyof T]: Data<T[K]> | Extra;
+    };
 
 /** Configure an emitter with explicit source fields and a destination. */
 export interface Options<T extends object = Source> {
   /** Source fields to include on every event from this emitter. */
-  source: T & Input<T, "source">;
+  source: T & Input<T>;
   /** Destination for accepted records. */
   sink: Sink;
 }
@@ -50,7 +51,7 @@ function eventBody(body: EventBody): Body {
   const fields = { ...body };
   for (const key of Object.keys(fields)) {
     const value = fields[key];
-    if (key === "error" || types.isNativeError(value)) fields[key] = caughtValue(value);
+    if (types.isNativeError(value)) fields[key] = caughtValue(value);
   }
   return fields as Body;
 }
@@ -69,9 +70,8 @@ function emitter<T extends object>(options: Options<T>): Emitter {
   }
 
   function write(sink: Sink, record: Event) {
-    const encodesImmediately =
-      sink.emit === TerminalSink.prototype.emit || sink.emit === BatchSink.prototype.emit;
-    const result = sink.emit(encodesImmediately ? record : snapshot(record));
+    const emit = sink.emit;
+    const result = Reflect.apply(emit, sink, [immediateEncoders.has(emit) ? record : snapshot(record)]);
     if (!types.isPromise(result)) return;
     const pending = result.catch(failed).finally(() => pendingWrites.delete(pending));
     pendingWrites.add(pending);
@@ -165,7 +165,7 @@ function emitter<T extends object>(options: Options<T>): Emitter {
 }
 
 function handle(app: Emitter) {
-  function emit<T extends object>(name: string, body?: T & Input<T, "body">) {
+  function emit<T extends object>(name: string, body?: T & Input<T, Error>) {
     app.emit(emit, name, body as EventBody);
   }
   return {
@@ -360,7 +360,7 @@ export function init<T extends object>(options: Options<T> | string, sink?: Sink
  * await mtel.shutdown();
  * ```
  */
-export function event<T extends object>(name: string, body?: T & Input<T, "body">): void {
+export function event<T extends object>(name: string, body?: T & Input<T, Error>): void {
   current()?.emit(event, name, body as EventBody);
 }
 

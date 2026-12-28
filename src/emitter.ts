@@ -2,13 +2,12 @@ import { basename, extname } from "node:path";
 import type { Writable } from "node:stream";
 import { types } from "node:util";
 import { LogStream, type Captured, type Flush } from "./adapters.js";
-import { BatchSink } from "./batch.js";
 import { context, scope, type ScopeFields } from "./context.js";
 import { warn } from "./diagnostics.js";
 import { caughtValue } from "./errors.js";
 import type { Body, Event, EventBody, Sink, Source, Value } from "./index.js";
-import { current, reporting, runtime, type Emit, type Emitter } from "./runtime.js";
-import { attach, checkSink, finish, select, snapshot, TerminalSink } from "./sinks.js";
+import { current, immediateEncoders, reporting, runtime, type Emit, type Emitter } from "./runtime.js";
+import { attach, checkSink, finish, select, snapshot } from "./sinks.js";
 
 type Data<T> = T extends Value ? T
   : T extends (...args: never[]) => unknown ? never
@@ -67,9 +66,8 @@ function emitter<T extends object>(options: Options<T>): Emitter {
   }
 
   function write(sink: Sink, record: Event) {
-    const encodesImmediately =
-      sink.emit === TerminalSink.prototype.emit || sink.emit === BatchSink.prototype.emit;
-    const result = sink.emit(encodesImmediately ? record : snapshot(record));
+    const emit = sink.emit;
+    const result = Reflect.apply(emit, sink, [immediateEncoders.has(emit) ? record : snapshot(record)]);
     if (!types.isPromise(result)) return;
     const pending = result.catch(failed).finally(() => pendingWrites.delete(pending));
     pendingWrites.add(pending);

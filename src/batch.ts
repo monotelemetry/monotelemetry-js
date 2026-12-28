@@ -1,5 +1,5 @@
 import { warn } from "./diagnostics.js";
-import { deliver } from "./runtime.js";
+import { deliver, immediateEncoders } from "./runtime.js";
 import type { Event, Sink } from "./index.js";
 
 export interface QueueOptions {
@@ -42,6 +42,10 @@ export const batchSize = 256;
 export const intervalMs = 200;
 
 export class BatchSink implements Sink {
+  static {
+    immediateEncoders.add(this.prototype.emit);
+  }
+
   readonly #write;
   readonly #validate;
   readonly #limits;

@@ -11,7 +11,7 @@ const { active } = runtime;
 const empty = Object.freeze({});
 
 /**
- * Fill a missing context key without modifying the original event.
+ * Fill a missing, non-empty context key without modifying the original event.
  *
  * @example
  * ```ts
@@ -25,7 +25,7 @@ const empty = Object.freeze({});
  * ```
  */
 export function addContext(event: Event, key: string, value: string): Event {
-  if (Object.hasOwn(event.context, key)) return event;
+  if (key === "" || Object.hasOwn(event.context, key)) return event;
   if (typeof key !== "string" || typeof value !== "string") {
     throw new TypeError("Context keys and values must be strings");
   }
@@ -50,7 +50,7 @@ export function metadata() {
 }
 
 /**
- * Capture the current fields and overlay the supplied strings. Call run to activate them.
+ * Capture the current fields and overlay the supplied strings, ignoring empty keys. Call run to activate them.
  *
  * @example
  * ```ts
@@ -67,7 +67,7 @@ export function bind(fields: object, state: unknown, incoming?: ReadonlyMap<stri
   if (!fields || typeof fields !== "object" || Array.isArray(fields)) {
     throw new TypeError("Expected an object with string context values");
   }
-  const entries = Object.entries(fields).filter(([, value]) => value !== undefined);
+  const entries = Object.entries(fields).filter(([key, value]) => key !== "" && value !== undefined);
   const inherited = metadata();
   const annotations = inherited?.size || incoming?.size ? new Map(inherited) : undefined;
   for (const [key, value] of entries) {

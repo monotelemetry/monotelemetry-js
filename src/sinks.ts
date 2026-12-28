@@ -1,7 +1,7 @@
 import { types } from "node:util";
 import { warn } from "./diagnostics.js";
 import type { Body, Event, Source } from "./index.js";
-import { runtime } from "./runtime.js";
+import { immediateEncoders, runtime } from "./runtime.js";
 
 /** A destination for records. Return a promise when the emitter should track asynchronous delivery. */
 export interface Sink {
@@ -19,7 +19,7 @@ export interface Sink {
    */
   enabled?(name: string): boolean;
   /**
-   * Deliver one event. The emitter isolates thrown errors and rejected promises.
+   * Deliver a snapshot that can be retained for asynchronous work. The emitter isolates thrown errors and rejected promises.
    *
    * @example
    * ```ts
@@ -66,6 +66,10 @@ function terminalLabel(value: string) {
 
 /** Write UTC time, event name, body and context.* fields to standard error. */
 export class TerminalSink implements Sink {
+  static {
+    immediateEncoders.add(this.prototype.emit);
+  }
+
   /** Whether output includes terminal colors. */
   readonly color: boolean;
   /** Whether to include source.* fields. Defaults to false. */

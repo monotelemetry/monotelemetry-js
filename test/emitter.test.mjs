@@ -7,6 +7,22 @@ import { TracerProvider } from "@opentelemetry/sdk-trace";
 import * as mtel from "@monotelemetry/node";
 import { spanProcessor } from "@monotelemetry/node/opentelemetry";
 
+test("empty context keys are ignored while empty values shadow parent fields", async (t) => {
+  const events = [];
+  const app = mtel.createEmitter({ source: {}, sink: { emit(record) { events.push(record); } } });
+  t.after(() => app.shutdown());
+  await app.scope({ "": "ignored", file_id: "outer" }).run(async () => {
+    await mtel.scope({ "": "ignored", file_id: "" }).run(async () => {
+      await setImmediate();
+      mtel.event("file.uploaded");
+    });
+    assert.deepEqual(mtel.context(), { file_id: "outer" });
+  });
+  assert.deepEqual(events[0].context, { file_id: "" });
+  assert.equal(mtel.addContext(events[0], "", "ignored"), events[0]);
+  assert.deepEqual(mtel.addContext(events[0], "file_id", "other").context, { file_id: "" });
+});
+
 test("renaming a body field keeps the same serialization rules", async () => {
   const records = [];
   const app = mtel.createEmitter({ source: {}, sink: { emit({ body }) { records.push(body); } } });
@@ -232,6 +248,28 @@ test("filters run at the right stage and fan-out isolates each branch", async ()
   await app.shutdown();
 });
 
+test("direct filter delivery respects the record's JSON representation", async (t) => {
+  const lines = [];
+  t.mock.method(process.stderr, "write", (line) => { lines.push(line); return true; });
+  const sink = new mtel.TerminalSink({ color: false });
+  const record = {
+    time: "2026-01-01T00:00:00Z",
+    name: "file.uploaded",
+    body: { title: "private" },
+    source: {},
+    context: {},
+    toJSON() {
+      return { ...this, body: { title: "masked" } };
+    },
+  };
+  await mtel.FilterSink.byName(sink, () => true).emit(record);
+  await mtel.FilterSink.byEvent(sink, () => true).emit(record);
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0], lines[1]);
+  assert.match(lines[0], /title="masked"/);
+  assert.doesNotMatch(lines[0], /private/);
+});
+
 test("nested filters check the name once before reading the body", async () => {
   const calls = [];
   const sink = new mtel.TraceIdSink(
@@ -393,6 +431,34 @@ test("asynchronous sinks see the same event snapshot alone and in a group", asyn
   }
   assert.deepEqual(seen, ["F1", "F1", "F1"]);
   assert.throws(() => mtel.createEmitter({ source: {}, sink: () => {} }), /emit/);
+});
+
+test("custom sinks can use emit functions with their own call property", async () => {
+  const sink = {
+    names: [],
+    emit(record) { this.names.push(record.name); },
+  };
+  sink.emit.call = "metadata";
+  const app = mtel.createEmitter({ source: {}, sink });
+  app.event("file.uploaded");
+  await app.shutdown();
+  assert.deepEqual(sink.names, ["file.uploaded"]);
+});
+
+test("an overridden built-in emit method receives a snapshot", async () => {
+  const seen = [];
+  class DeferredSink extends mtel.TerminalSink {
+    async emit(record) {
+      await setImmediate();
+      seen.push(record.body.parts[0]);
+    }
+  }
+  const app = mtel.createEmitter({ source: {}, sink: new DeferredSink() });
+  const parts = [1];
+  app.event("file.uploaded", { parts });
+  parts[0] = 2;
+  await app.shutdown();
+  assert.deepEqual(seen, [1]);
 });
 
 test("JSON values keep their wire representation across async sinks", async () => {

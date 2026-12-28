@@ -3,7 +3,9 @@ import { deliver } from "./runtime.js";
 import type { Event, Sink } from "./index.js";
 
 export interface QueueOptions {
+  /** Maximum queued events. Defaults to 8,192. */
   maxQueueSize?: number;
+  /** Maximum buffered bytes. Defaults to 16 MiB. */
   maxBufferedBytes?: number;
 }
 
@@ -18,7 +20,9 @@ export function queueLimits({
   return { maxQueueSize, maxBufferedBytes };
 }
 
+/** Destination table and positive queue limits for a database sink. */
 export interface SinkOptions extends QueueOptions {
+  /** Existing destination table. Defaults to events. */
   table?: string;
 }
 
@@ -101,6 +105,21 @@ export class BatchSink implements Sink {
     );
   }
 
+  /**
+   * Queue a record immediately. Full queues drop new records.
+   *
+   * @example
+   * ```ts
+   * import type { Pool } from "pg";
+   * import { PostgresSink } from "@monotelemetry/node/postgres";
+   * import * as mtel from "@monotelemetry/node";
+   * async function write(pool: Pool, record: mtel.Event) {
+   *   const sink = new PostgresSink(pool);
+   *   sink.emit(record);
+   *   await sink.shutdown();
+   * }
+   * ```
+   */
   emit(record: Event): void {
     const item = this.#snapshot(record, false);
     if (!item) return;
@@ -111,6 +130,21 @@ export class BatchSink implements Sink {
     this.#enqueue(item);
   }
 
+  /**
+   * Wait for queue space before enqueueing. Use flush to wait for delivery.
+   *
+   * @example
+   * ```ts
+   * import type { Pool } from "pg";
+   * import { PostgresSink } from "@monotelemetry/node/postgres";
+   * import * as mtel from "@monotelemetry/node";
+   * async function write(pool: Pool, record: mtel.Event) {
+   *   const sink = new PostgresSink(pool);
+   *   await sink.emitAsync(record);
+   *   await sink.shutdown();
+   * }
+   * ```
+   */
   async emitAsync(record: Event): Promise<void> {
     const item = this.#snapshot(record, true);
     if (!item) return;
@@ -156,6 +190,22 @@ export class BatchSink implements Sink {
     });
   }
 
+  /**
+   * Wait for pending batches while keeping the sink open.
+   *
+   * @example
+   * ```ts
+   * import type { Pool } from "pg";
+   * import { PostgresSink } from "@monotelemetry/node/postgres";
+   * import * as mtel from "@monotelemetry/node";
+   * async function write(pool: Pool, record: mtel.Event) {
+   *   const sink = new PostgresSink(pool);
+   *   sink.emit(record);
+   *   await sink.flush();
+   *   await sink.shutdown();
+   * }
+   * ```
+   */
   async flush(): Promise<void> {
     if (this.#shutdown) return this.#shutdown;
     if (this.#batch.length) this.#dispatch();
@@ -175,6 +225,21 @@ export class BatchSink implements Sink {
     }
   }
 
+  /**
+   * Stop accepting records and drain batches before closing the client.
+   *
+   * @example
+   * ```ts
+   * import type { Pool } from "pg";
+   * import { PostgresSink } from "@monotelemetry/node/postgres";
+   * import * as mtel from "@monotelemetry/node";
+   * async function write(pool: Pool, record: mtel.Event) {
+   *   const sink = new PostgresSink(pool);
+   *   sink.emit(record);
+   *   await sink.shutdown();
+   * }
+   * ```
+   */
   shutdown(): Promise<void> {
     return (this.#shutdown ??= this.flush());
   }

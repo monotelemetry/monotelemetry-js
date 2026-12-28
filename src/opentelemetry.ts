@@ -1,3 +1,8 @@
+/**
+ * Export events as OpenTelemetry logs or capture spans as events.
+ * @packageDocumentation
+ */
+
 import { isDeepStrictEqual } from "node:util";
 import { ROOT_CONTEXT, trace, type Context } from "@opentelemetry/api";
 import type { Resource } from "@opentelemetry/resources";
@@ -9,7 +14,18 @@ import type { Event, Sink, Source, Value } from "./index.js";
 
 export { spanProcessor } from "./spans.js";
 
+/** Fill a missing context.trace_id from the active OpenTelemetry span. */
 export class TraceIdSink extends TraceIdWrapper {
+  /**
+   * Wrap a sink to copy the active span’s trace ID at delivery.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * import { TraceIdSink } from "@monotelemetry/node/opentelemetry";
+   * const sink = new TraceIdSink(new mtel.TerminalSink());
+   * ```
+   */
   constructor(sink: Sink) {
     super(sink);
     suppressDeliveryTracing();
@@ -126,13 +142,47 @@ function resourceAttributes(source: Source, detected?: NativeRecord["resource"])
   return fields;
 }
 
+/** Export MonoTelemetry events as OpenTelemetry logs. */
 export class OpenTelemetrySink implements Sink {
   private resource?: Resource;
 
+  /**
+   * Use an existing provider and its resource. The caller owns provider shutdown.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * import { LoggerProvider } from "@opentelemetry/sdk-logs";
+   * import { OpenTelemetrySink } from "@monotelemetry/node/opentelemetry";
+   * const provider = new LoggerProvider({ processors: [] });
+   * const sink = new OpenTelemetrySink(provider);
+   * const app = mtel.createEmitter({ source: {}, sink });
+   * app.event("file.indexed");
+   * await app.shutdown();
+   * await provider.shutdown();
+   * ```
+   */
   constructor(private readonly provider: LoggerProvider) {
     suppressDeliveryTracing();
   }
 
+  /**
+   * Build resources from source fields and delegate delivery to the supplied processor.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
+   * import { OpenTelemetrySink } from "@monotelemetry/node/opentelemetry";
+   * const exporter = new InMemoryLogRecordExporter();
+   * const processor = new SimpleLogRecordProcessor({ exporter });
+   * const sink = OpenTelemetrySink.fromProcessor(processor);
+   * const app = mtel.createEmitter({ source: { service: "uploads" }, sink });
+   * app.event("file.indexed");
+   * await app.shutdown();
+   * await processor.shutdown();
+   * ```
+   */
   static fromProcessor(processor: LogRecordProcessor) {
     const { resourceFromAttributes } =
       require("@opentelemetry/resources") as typeof import("@opentelemetry/resources");
@@ -142,8 +192,54 @@ export class OpenTelemetrySink implements Sink {
     let last: OpenTelemetrySink | undefined;
     const flush = () => processor.forceFlush();
     return {
+      /**
+       * Ask the supplied processor to finish pending writes.
+       *
+       * @example
+       * ```ts
+       * import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
+       * import { OpenTelemetrySink } from "@monotelemetry/node/opentelemetry";
+       * const exporter = new InMemoryLogRecordExporter();
+       * const processor = new SimpleLogRecordProcessor({ exporter });
+       * const sink = OpenTelemetrySink.fromProcessor(processor);
+       * await sink.flush();
+       * await processor.shutdown();
+       * ```
+       */
       flush,
+      /**
+       * Flush pending records. Shut down the caller-owned processor separately.
+       *
+       * @example
+       * ```ts
+       * import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
+       * import { OpenTelemetrySink } from "@monotelemetry/node/opentelemetry";
+       * const exporter = new InMemoryLogRecordExporter();
+       * const processor = new SimpleLogRecordProcessor({ exporter });
+       * const sink = OpenTelemetrySink.fromProcessor(processor);
+       * await sink.shutdown();
+       * await processor.shutdown();
+       * ```
+       */
       shutdown: flush,
+      /**
+       * Deliver a log with a resource derived from this event’s source.
+       *
+       * @example
+       * ```ts
+       * import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
+       * import { OpenTelemetrySink } from "@monotelemetry/node/opentelemetry";
+       * const exporter = new InMemoryLogRecordExporter();
+       * const processor = new SimpleLogRecordProcessor({ exporter });
+       * const sink = OpenTelemetrySink.fromProcessor(processor);
+       * const record = {
+       *   time: new Date().toISOString(), name: "file.uploaded",
+       *   body: { size_bytes: 4096 }, source: { service: "uploads" }, context: { file_id: "F42" },
+       * };
+       * sink.emit(record);
+       * await processor.shutdown();
+       * ```
+       */
       emit(record: Event) {
         const detected = reporting.getStore()?.native?.resource;
         const attributes = resourceAttributes(record.source, detected);
@@ -162,6 +258,23 @@ export class OpenTelemetrySink implements Sink {
     };
   }
 
+  /**
+   * Convert one complete event to a log record for the configured provider.
+   *
+   * @example
+   * ```ts
+   * import { LoggerProvider } from "@opentelemetry/sdk-logs";
+   * import { OpenTelemetrySink } from "@monotelemetry/node/opentelemetry";
+   * const provider = new LoggerProvider({ processors: [] });
+   * const sink = new OpenTelemetrySink(provider);
+   * const record = {
+   *   time: new Date().toISOString(), name: "file.uploaded",
+   *   body: { size_bytes: 4096 }, source: { service: "uploads" }, context: { file_id: "F42" },
+   * };
+   * sink.emit(record);
+   * await provider.shutdown();
+   * ```
+   */
   emit(record: Event) {
     const native = reporting.getStore()?.native;
     const span = currentSpan();

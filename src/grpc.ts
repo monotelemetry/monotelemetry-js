@@ -1,3 +1,8 @@
+/**
+ * Carry W3C Baggage and Trace Context on trusted gRPC calls.
+ * @packageDocumentation
+ */
+
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   InterceptingCall,
@@ -9,6 +14,19 @@ import {
 import { scope } from "./context.js";
 import { propagation } from "./propagation.js";
 
+/**
+ * Add shared context to outgoing RPC metadata on a trusted channel.
+ *
+ * @example
+ * ```ts
+ * import { Client, credentials } from "@grpc/grpc-js";
+ * import { clientInterceptor } from "@monotelemetry/node/grpc";
+ * const client = new Client("index.internal:443", credentials.createSsl(), {
+ *   interceptors: [clientInterceptor()],
+ * });
+ * client.close();
+ * ```
+ */
 export function clientInterceptor(): Interceptor {
   if (arguments.length) throw new TypeError("The interceptor takes no options");
   const wire = propagation();
@@ -34,6 +52,17 @@ export function clientInterceptor(): Interceptor {
     });
 }
 
+/**
+ * Bind incoming metadata for handlers on a trusted gRPC server.
+ *
+ * @example
+ * ```ts
+ * import { Server } from "@grpc/grpc-js";
+ * import { serverInterceptor } from "@monotelemetry/node/grpc";
+ * const server = new Server({ interceptors: [serverInterceptor()] });
+ * server.forceShutdown();
+ * ```
+ */
 export function serverInterceptor(): ServerInterceptor {
   if (arguments.length) throw new TypeError("The interceptor takes no options");
   const wire = propagation();

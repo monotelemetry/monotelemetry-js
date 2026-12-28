@@ -1,7 +1,29 @@
+/**
+ * Send event batches to an existing BigQuery table with `@google-cloud/bigquery`.
+ * @packageDocumentation
+ */
+
 import type { Table } from "@google-cloud/bigquery";
 import { BatchSink, type QueueOptions } from "./batch.js";
 
+/** Batch event records for an existing BigQuery table. */
 export class BigQuerySink extends BatchSink {
+  /**
+   * Use a caller-owned BigQuery table. Drain the emitter before closing the client.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * import type { Table } from "@google-cloud/bigquery";
+   * import { BigQuerySink } from "@monotelemetry/node/bigquery";
+   * async function recordUpload(table: Table) {
+   *   const sink = new BigQuerySink(table, { maxQueueSize: 1024 });
+   *   const app = mtel.createEmitter({ source: { service: "uploads" }, sink });
+   *   app.event("file.uploaded", { size_bytes: 4096 });
+   *   await app.shutdown();
+   * }
+   * ```
+   */
   constructor(table: Table, options: QueueOptions = {}) {
     super(async (rows) => {
       let batch: Record<string, string>[] = [];

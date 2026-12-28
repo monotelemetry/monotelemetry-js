@@ -1,10 +1,12 @@
 # MonoTelemetry for Node.js
 
-Record domain events in the [MonoTelemetry](https://monotelemetry.io) format from JavaScript or TypeScript. Bind IDs to a scope once so you can follow related events across asynchronous tasks and services.
+MonoTelemetry is an open event format. The Node.js SDK records what happens in your application and carries shared IDs through related work. You can follow one file across services or compare uploads across projects using the same events.
 
-## Record your first event
+[**Node.js guide**](https://monotelemetry.io/docs/sdk/nodejs) · [**npm**](https://www.npmjs.com/package/@monotelemetry/node) · [**Event specification**](https://monotelemetry.io/docs/specification)
 
-Use Node.js 22.15 or later. In an empty directory, install the SDK.
+## Record related events
+
+Use Node.js 22.15 or later. Install the SDK in an empty directory. For TypeScript, also install `@types/node` as a development dependency.
 
 ```sh
 npm install @monotelemetry/node
@@ -15,15 +17,71 @@ Save this as `main.mjs`.
 ```js
 import * as mtel from "@monotelemetry/node";
 
-mtel.init("uploads", new mtel.TerminalSink());
+mtel.init("uploads", new mtel.TerminalSink({ showSource: true }));
 
 mtel.scope({ project_id: "P7", file_id: "F42" }).run(() => {
   mtel.event("file.uploaded", { size_bytes: 4096 });
+  mtel.event("file.indexed", { page_count: 3 });
 });
 
 await mtel.shutdown();
 ```
 
-Run `node main.mjs`. Look for `EVENT file.uploaded` and `size_bytes=4096` in your terminal. The scope supplies `project_id` and `file_id` to every event recorded inside it.
+Run `node main.mjs`. Look for `file.uploaded` and `file.indexed` in the terminal. Both lines should include `service="uploads"`, `project_id="P7"` and `file_id="F42"`.
 
-The [Node.js SDK guide](https://monotelemetry.io/docs/sdk/nodejs) shows how to carry context across services and send events to a database or OpenTelemetry.
+- **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `page_count`.
+- **Source** describes where the event came from. The emitter supplies `service`.
+- **Context** carries the IDs shared by both events. `mtel.scope(...)` captures the current IDs and overlays your fields. `run` activates them for the callback and the async work it starts.
+
+## Carry IDs into asynchronous work
+
+Promises and timers started inside `run` inherit the captured IDs. Await the returned promise before shutting down.
+
+Replace `main.mjs` with this example.
+
+```js
+import { setImmediate } from "node:timers/promises";
+import * as mtel from "@monotelemetry/node";
+
+async function index() {
+  await setImmediate();
+  mtel.event("file.indexed", { page_count: 3 });
+}
+
+mtel.init("uploads", new mtel.TerminalSink());
+const file = mtel.scope({ project_id: "P7", file_id: "F42" });
+
+await file.run(async () => {
+  mtel.event("file.uploaded", { size_bytes: 4096 });
+  await index();
+});
+
+await mtel.shutdown();
+```
+
+Run `node main.mjs` again. Both events should still carry `project_id="P7"` and `file_id="F42"`.
+
+## Choose a destination
+
+Pass a sink to `mtel.init` once at startup. `TerminalSink` writes to standard error. To store events, [install the driver and create the table](https://monotelemetry.io/docs/sdk/nodejs#database-sinks).
+
+Call `await mtel.shutdown()` after active tasks finish and before closing database clients. Use `await mtel.flush()` when more events will follow. Delivery failures go to standard error.
+
+Use `mtel.createEmitter` for an independent emitter. `app.run(work)` selects it for a callback and keeps the existing IDs. See [custom emitters and routing](https://monotelemetry.io/docs/sdk/nodejs#local-emitter) for filtering and sending events to multiple destinations.
+
+## Integrations
+
+Enable propagation only on [trusted routes and clients](https://monotelemetry.io/docs/context-propagation#trust-boundaries). The adapters carry shared IDs in W3C Baggage and forward incoming Trace Context.
+
+- [HTTP and gRPC](https://monotelemetry.io/docs/sdk/nodejs#context-propagation) — Express, fetch and gRPC.
+- [Database sinks](https://monotelemetry.io/docs/sdk/nodejs#database-sinks) — BigQuery, ClickHouse, DuckDB, PostgreSQL, ScopeDB and Snowflake.
+- [Log and span capture](https://monotelemetry.io/docs/sdk/nodejs#capture) — Pino, Winston and OpenTelemetry spans.
+- [OpenTelemetry export](https://monotelemetry.io/docs/sdk/nodejs#export-events) — use an existing logger provider or configure an OTLP exporter.
+
+## Look up an API
+
+The package includes TypeScript declarations with examples for JavaScript and TypeScript callers. In an editor with TypeScript support, hover over `mtel.scope` or the returned `run` method to see how each works.
+
+## License
+
+This project is licensed under the [Apache License, Version 2.0](LICENSE).

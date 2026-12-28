@@ -4,10 +4,60 @@ import { warn } from "./diagnostics.js";
 import type { Event, Source } from "./index.js";
 import { reporting, runtime } from "./runtime.js";
 
+/** A destination for records. Return a promise when the emitter should track asynchronous delivery. */
 export interface Sink {
+  /**
+   * Optionally reject names before a record is built.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const sink: mtel.Sink = {
+   *   enabled: name => name === "file.uploaded",
+   *   emit: record => console.log(record.name),
+   * };
+   * ```
+   */
   enabled?(name: string): boolean;
+  /**
+   * Deliver one event. The emitter isolates thrown errors and rejected promises.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const sink: mtel.Sink = { emit(record) { console.log(record.context); } };
+   * const app = mtel.createEmitter({ source: {}, sink });
+   * app.event("file.uploaded");
+   * await app.shutdown();
+   * ```
+   */
   emit(record: Event): void | Promise<void>;
+  /**
+   * Finish pending writes while keeping the destination available.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const buffer: mtel.Event[] = [];
+   * const sink: mtel.Sink = {
+   *   emit(record) { buffer.push(record); },
+   *   flush() { console.log(buffer.splice(0)); },
+   * };
+   * ```
+   */
   flush?(): void | Promise<void>;
+  /**
+   * Drain the destination and release resources after its final emitter closes.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const sink: mtel.Sink = {
+   *   emit(record) { console.log(record.name); },
+   *   shutdown() { console.log("Finished writing events"); },
+   * };
+   * ```
+   */
   shutdown?(): void | Promise<void>;
 }
 
@@ -23,15 +73,40 @@ function terminalLabel(value: string) {
   return JSON.stringify(value).slice(1, -1);
 }
 
+/** Write human-readable records to standard error. */
 export class TerminalSink implements Sink {
+  /** Whether output includes terminal colors. */
   readonly color: boolean;
+  /** Whether source fields are shown alongside the body and context. */
   readonly showSource: boolean;
 
+  /**
+   * Show source fields on request. Color defaults to terminal detection and honors NO_COLOR.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const sink = new mtel.TerminalSink({ showSource: true, color: false });
+   * ```
+   */
   constructor(options: { color?: boolean; showSource?: boolean } = {}) {
     this.color = options.color ?? (process.stderr.isTTY === true && process.env.NO_COLOR === undefined);
     this.showSource = options.showSource ?? false;
   }
 
+  /**
+   * Print one event to standard error.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const record = {
+   *   time: new Date().toISOString(), name: "file.uploaded",
+   *   body: { size_bytes: 4096 }, source: { service: "uploads" }, context: { file_id: "F42" },
+   * };
+   * new mtel.TerminalSink().emit(record);
+   * ```
+   */
   emit(record: Event) {
     const native = reporting.getStore()?.native;
     const level = native?.logger ? native.level ?? record.body.level : undefined;
@@ -81,26 +156,78 @@ export function select(sink: Sink, name: string): Sink | undefined {
 abstract class Router implements Sink {
   abstract [prepare](name: string): Sink | undefined;
 
+  /**
+   * Forward a complete record to the destinations selected for it.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const record = {
+   *   time: new Date().toISOString(), name: "file.uploaded",
+   *   body: { size_bytes: 4096 }, source: { service: "uploads" }, context: { file_id: "F42" },
+   * };
+   * const selected = mtel.FilterSink.byName(new mtel.TerminalSink(), name => name.startsWith("file."));
+   * await selected.emit(record);
+   * ```
+   */
   emit(record: Event): void | Promise<void> {
     return this[prepare](record.name)?.emit(snapshot(record));
   }
 }
 
 export abstract class Wrapper extends Router {
-  constructor(readonly sink: Sink) {
+  /**
+   * Wrap a destination for per-event processing.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const sink = new mtel.TraceIdSink(new mtel.TerminalSink());
+   * ```
+   */
+  constructor(
+    /** Destination receiving the processed record. */
+    readonly sink: Sink,
+  ) {
     super();
     checkSink(sink);
     runtime.children.set(this, [sink]);
   }
 
+  /**
+   * Check whether the wrapped destination accepts this name.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const sink = new mtel.TraceIdSink(new mtel.TerminalSink());
+   * console.log(sink.enabled("file.uploaded"));
+   * ```
+   */
   enabled(name: string): boolean {
     return enabled(this.sink, name);
   }
 }
 
+/** Send a separate record copy to each selected destination and isolate delivery failures. */
 export class MultiSink extends Router {
+  /** Destinations in delivery order. */
   readonly sinks: readonly Sink[];
 
+  /**
+   * Combine any number of sinks.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const names: string[] = [];
+   * const archive: mtel.Sink = { emit(record) { names.push(record.name); } };
+   * const sink = new mtel.MultiSink(new mtel.TerminalSink(), archive);
+   * const app = mtel.createEmitter({ source: {}, sink });
+   * app.event("file.uploaded");
+   * await app.shutdown();
+   * ```
+   */
   constructor(...sinks: Sink[]) {
     super();
     sinks.forEach(checkSink);
@@ -108,6 +235,18 @@ export class MultiSink extends Router {
     runtime.children.set(this, sinks);
   }
 
+  /**
+   * Check whether at least one destination accepts this name.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const names: string[] = [];
+   * const archive: mtel.Sink = { emit(record) { names.push(record.name); } };
+   * const sink = new mtel.MultiSink(new mtel.TerminalSink(), archive);
+   * console.log(sink.enabled("file.uploaded"));
+   * ```
+   */
   enabled(name: string): boolean {
     try {
       return this.sinks.some((sink) => enabled(sink, name));
@@ -152,11 +291,34 @@ type Filter =
   | { by: "name"; accepts: (name: string) => boolean }
   | { by: "event"; accepts: (event: Event) => boolean };
 
+/** Select records for a destination by name or by their complete contents. */
 export class FilterSink extends Wrapper {
+  /**
+   * Filter on the name before the emitter builds the record.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const uploads = mtel.FilterSink.byName(
+   *   new mtel.TerminalSink(), name => name === "file.uploaded",
+   * );
+   * ```
+   */
   static byName(sink: Sink, accepts: (name: string) => boolean): FilterSink {
     return new FilterSink(sink, { by: "name", accepts });
   }
 
+  /**
+   * Filter after the body, source and context are available.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const selected = mtel.FilterSink.byEvent(
+   *   new mtel.TerminalSink(), event => event.context.file_id === "F42",
+   * );
+   * ```
+   */
   static byEvent(sink: Sink, accepts: (event: Event) => boolean): FilterSink {
     return new FilterSink(sink, { by: "event", accepts });
   }
@@ -168,6 +330,18 @@ export class FilterSink extends Wrapper {
     }
   }
 
+  /**
+   * Check name filters and the wrapped sink. Full-record predicates run at delivery.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const uploads = mtel.FilterSink.byName(
+   *   new mtel.TerminalSink(), name => name === "file.uploaded",
+   * );
+   * console.log(uploads.enabled("file.indexed"));
+   * ```
+   */
   override enabled(name: string): boolean {
     return (this.filter.by !== "name" || this.filter.accepts(name)) && super.enabled(name);
   }

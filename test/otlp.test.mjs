@@ -35,7 +35,12 @@ test("An application-owned OTel processor preserves field types and batches", as
   t.after(() => server.close());
   await once(server, "listening");
   const base = "http://127.0.0.1:" + server.address().port;
-  const source = { service: "comments", service_version: "1.0", cloud_region: "west", "cloud.region": "east" };
+  const source = {
+    service: "comments",
+    service_version: "1.0",
+    cloud_region: "west",
+    "cloud.region": "east",
+  };
   const output = collectorSink(t, base, { headers: { "x-tenant": "example" }, batchSize: 2 });
   const app = mtel.createEmitter({ source, sink: output.sink });
   const ids = ["U2", "U5"];
@@ -77,10 +82,18 @@ test("An application-owned OTel processor preserves field types and batches", as
   const origin = groupFields(attrs, "source");
   const context = groupFields(attrs, "context");
   assert.deepEqual(Object.keys(attrs).sort(), [
-    "body.body", "body.ids", "body.mentions", "body.missing", "body.service",
-    "code.file.path", "code.line.number",
-    "context.comment_id", "context.service", "context.user_id",
-    "source.cloud_region", "source.component",
+    "body.body",
+    "body.ids",
+    "body.mentions",
+    "body.missing",
+    "body.service",
+    "code.file.path",
+    "code.line.number",
+    "context.comment_id",
+    "context.service",
+    "context.user_id",
+    "source.cloud_region",
+    "source.component",
   ]);
   assert.deepEqual(body.service, { stringValue: "details" });
   assert.deepEqual(Object.keys(origin).sort(), ["cloud_region", "component"]);
@@ -241,8 +254,7 @@ test("API requests and audit records share scoped IDs but use independent export
       let text = "";
       for await (const chunk of req) text += chunk;
       const { resource, scopeLogs } = JSON.parse(text).resourceLogs[0];
-      const name = resource.attributes.find((item) => item.key === "service.name").value
-        .stringValue;
+      const name = resource.attributes.find((item) => item.key === "service.name").value.stringValue;
       for (const record of scopeLogs[0].logRecords) {
         const attrs = fields(record.attributes);
         const body = groupFields(attrs, "body");

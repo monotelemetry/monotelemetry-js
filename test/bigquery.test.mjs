@@ -33,7 +33,13 @@ test("BigQuery sends native JSON values through insertAll and reports row errors
 test("BigQuery preserves microseconds from high-resolution span timestamps", async () => {
   const batches = [];
   const sink = new BigQuerySink({ insert: async (rows) => batches.push(rows) });
-  sink.emit({ time: "2026-12-25T07:15:00.123456789Z", name: "span.started", body: {}, source: {}, context: {} });
+  sink.emit({
+    time: "2026-12-25T07:15:00.123456789Z",
+    name: "span.started",
+    body: {},
+    source: {},
+    context: {},
+  });
   await sink.shutdown();
   assert.equal(batches[0][0].time, "2026-12-25T07:15:00.123456Z");
 });

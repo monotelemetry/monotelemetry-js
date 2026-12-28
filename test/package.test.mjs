@@ -11,11 +11,9 @@ import { installation } from "./installation.mjs";
 test("packaged CommonJS and TypeScript ESM consumers need no optional dependencies", (t) => {
   const cwd = mkdtempSync(resolve(tmpdir(), "monotelemetry-(node)-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const tarball = execFileSync(
-    "npm",
-    ["pack", "--ignore-scripts", "--silent", "--pack-destination", cwd],
-    { encoding: "utf8" },
-  ).trim();
+  const tarball = execFileSync("npm", ["pack", "--ignore-scripts", "--silent", "--pack-destination", cwd], {
+    encoding: "utf8",
+  }).trim();
   execFileSync(
     "npm",
     [
@@ -50,11 +48,15 @@ test("packaged CommonJS and TypeScript ESM consumers need no optional dependenci
   cpSync("test/fixtures", cwd, { recursive: true });
   const tsc = [
     resolve("node_modules/typescript/bin/tsc"),
-    "--target", "ES2022",
-    "--module", "nodenext",
+    "--target",
+    "ES2022",
+    "--module",
+    "nodenext",
     "--strict",
-    "--typeRoots", resolve("node_modules/@types"),
-    "--types", "node",
+    "--typeRoots",
+    resolve("node_modules/@types"),
+    "--types",
+    "node",
   ];
   execFileSync(process.execPath, [...tsc, "publish.mts"], { cwd });
   for (const path of ["publish.cjs", "publish.mjs"]) {
@@ -66,8 +68,13 @@ test("packaged CommonJS and TypeScript ESM consumers need no optional dependenci
     assert.equal(name, "comment.posted");
     assert.ok(fields.some((field) => field.startsWith('source.code_location="' + path + ":")));
     for (const field of [
-      'source.service="comments"', 'source.component="publish"', "characters=128", "mentions=2",
-      'context.user_id="U7"', 'context.post_id="P42"', 'context.comment_id="C9"',
+      'source.service="comments"',
+      'source.component="publish"',
+      "characters=128",
+      "mentions=2",
+      'context.user_id="U7"',
+      'context.post_id="P42"',
+      'context.comment_id="C9"',
     ]) {
       assert.ok(fields.includes(field), stderr);
     }
@@ -76,13 +83,19 @@ test("packaged CommonJS and TypeScript ESM consumers need no optional dependenci
   const peers = resolve(cwd, "node_modules/@opentelemetry");
   mkdirSync(peers, { recursive: true });
   symlinkSync(resolve("node_modules/otel-api-1-9"), resolve(peers, "api"), "junction");
-  writeFileSync(resolve(cwd, "capture.mts"), `
+  writeFileSync(
+    resolve(cwd, "capture.mts"),
+    `
 import { OpenTelemetrySink, spanProcessor } from "@monotelemetry/node/opentelemetry";
 new OpenTelemetrySink({ getLogger: () => ({ emit() {} }) });
 spanProcessor();
-`);
+`,
+  );
   execFileSync(process.execPath, [...tsc, "capture.mts"], { cwd });
   execFileSync(process.execPath, ["capture.mjs"], { cwd });
+  if (process.env.MTEL_PACKAGE_DIR) {
+    cpSync(resolve(cwd, tarball), resolve(process.env.MTEL_PACKAGE_DIR, tarball));
+  }
 });
 
 test("independent installations share late initialization, context and emitter lifecycle", async (t) => {
@@ -116,15 +129,25 @@ test("independent installations share late initialization, context and emitter l
   assert.throws(() => lib.init({ source: {}, sink }), /already initialized/);
 
   const other = [];
-  const local = lib.createEmitter({ source: {}, sink: { emit(record) { other.push(record); } } });
+  const local = lib.createEmitter({
+    source: {},
+    sink: {
+      emit(record) {
+        other.push(record);
+      },
+    },
+  });
   const traceparent = "00-" + "a".repeat(32) + "-" + "b".repeat(16) + "-01";
   await Promise.all([
-    mtel.propagation().receive({ baggage: "post_id=P1;tag", traceparent }).run(async () => {
-      await Promise.resolve();
-      assert.equal(lib.propagation().inject().get("traceparent"), traceparent);
-      assert.equal(lib.propagation().baggage(), "post_id=P1;tag");
-      event("comment.posted");
-    }),
+    mtel
+      .propagation()
+      .receive({ baggage: "post_id=P1;tag", traceparent })
+      .run(async () => {
+        await Promise.resolve();
+        assert.equal(lib.propagation().inject().get("traceparent"), traceparent);
+        assert.equal(lib.propagation().baggage(), "post_id=P1;tag");
+        event("comment.posted");
+      }),
     lib.scope({ post_id: "P2" }).run(() =>
       local.run(async () => {
         await Promise.resolve();
@@ -133,7 +156,10 @@ test("independent installations share late initialization, context and emitter l
     ),
   ]);
   lib.event("after.scope");
-  assert.deepEqual(events, [["comment.posted", { post_id: "P1" }], ["after.scope", {}]]);
+  assert.deepEqual(events, [
+    ["comment.posted", { post_id: "P1" }],
+    ["after.scope", {}],
+  ]);
   assert.equal(other.length, 1);
   assert.equal(other[0].name, "comment.queued");
   assert.deepEqual(other[0].context, { post_id: "P2" });
@@ -146,8 +172,14 @@ test("independent installations share late initialization, context and emitter l
     lib.event("still.local");
   });
   mtel.event("default.closed");
-  assert.deepEqual(events.map(([name]) => name), ["comment.posted", "after.scope", "explicit.default"]);
-  assert.deepEqual(other.map(({ name }) => name), ["comment.queued", "still.local"]);
+  assert.deepEqual(
+    events.map(([name]) => name),
+    ["comment.posted", "after.scope", "explicit.default"],
+  );
+  assert.deepEqual(
+    other.map(({ name }) => name),
+    ["comment.queued", "still.local"],
+  );
   await local.shutdown();
   assert.deepEqual(lifecycle, ["flush", "shutdown"]);
 });
@@ -160,7 +192,14 @@ test("a later installation can supply OpenTelemetry to a native emitter", (t) =>
   });
   const { spanProcessor } = load("@monotelemetry/node/opentelemetry");
   const records = [];
-  const sdk = mtel.createEmitter({ source: { service: "worker" }, sink: { emit(r) { records.push(r); } } });
+  const sdk = mtel.createEmitter({
+    source: { service: "worker" },
+    sink: {
+      emit(r) {
+        records.push(r);
+      },
+    },
+  });
   const provider = new TracerProvider({ spanProcessors: [spanProcessor(sdk)] });
   t.after(() => provider.shutdown());
   const span = provider.getTracer("jobs").startSpan("deliver");

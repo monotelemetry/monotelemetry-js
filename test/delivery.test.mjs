@@ -30,9 +30,15 @@ test("database delivery preserves incoming IDs without loading OpenTelemetry", a
   });
   const id = "a".repeat(32);
   const traceparent = "00-" + id + "-" + "b".repeat(16) + "-01";
-  mtel.propagation().receive({ traceparent }).run(() => app.event("file.saved"));
+  mtel
+    .propagation()
+    .receive({ traceparent })
+    .run(() => app.event("file.saved"));
   await app.shutdown();
-  assert.deepEqual(rows.map(row => row.context), [{ trace_id: id }, { trace_id: id }]);
+  assert.deepEqual(
+    rows.map((row) => row.context),
+    [{ trace_id: id }, { trace_id: id }],
+  );
   assert.equal(require.cache[api], undefined);
   assert.equal(require.cache[core], undefined);
 });
@@ -58,6 +64,9 @@ test("only configuring the OpenTelemetry integration suppresses tracing during b
   app.event("during.capture");
   await app.shutdown();
   await processor.shutdown();
-  assert.deepEqual(writes, [["before.capture", false], ["during.capture", true]]);
+  assert.deepEqual(writes, [
+    ["before.capture", false],
+    ["during.capture", true],
+  ]);
   assert.equal(isTracingSuppressed(context.active()), false);
 });

@@ -57,7 +57,11 @@ test("JSON write errors are isolated and do not remove application listeners", a
   const onError = () => {};
   stream.on("error", onError);
   const json = new mtel.JSONSink(stream);
-  const sink = new mtel.MultiSink(json, { emit(event) { events.push(event); } });
+  const sink = new mtel.MultiSink(json, {
+    emit(event) {
+      events.push(event);
+    },
+  });
   const app = mtel.createEmitter({ source: {}, sink });
   await app.run(async () => {
     app.event("file.uploaded", { label: "private field" });
@@ -65,7 +69,10 @@ test("JSON write errors are isolated and do not remove application listeners", a
     app.event("file.indexed");
     await app.shutdown();
   });
-  assert.deepEqual(events.map(event => event.name), ["file.uploaded", "file.indexed"]);
+  assert.deepEqual(
+    events.map((event) => event.name),
+    ["file.uploaded", "file.indexed"],
+  );
   assert.deepEqual(stream.listeners("error"), [onError]);
   assert.equal(diagnostics().match(/JSONSink batch write failed/g)?.length, 1);
   assert.doesNotMatch(diagnostics(), /private/);

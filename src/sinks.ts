@@ -105,9 +105,7 @@ export class TerminalSink implements Sink {
   emit(record: Event) {
     const time = new Date(record.time).toISOString();
     const name = terminalLabel(record.name);
-    const parts = this.color
-      ? ["\x1b[2m" + time + "\x1b[0m", "\x1b[1;32m" + name + "\x1b[0m"]
-      : [time, name];
+    const parts = this.color ? ["\x1b[2m" + time + "\x1b[0m", "\x1b[1;32m" + name + "\x1b[0m"] : [time, name];
     const fields = (prefix: string, values: Body) => {
       for (const [key, value] of Object.entries(values)) {
         if (value === undefined) continue;
@@ -261,9 +259,7 @@ export class MultiSink extends Router {
           try {
             const result = sink.emit(index === selected.length - 1 ? record : structuredClone(record));
             if (types.isPromise(result)) {
-              pending.push(
-                result.catch((error) => warn("could not deliver an event to a sink", error)),
-              );
+              pending.push(result.catch((error) => warn("could not deliver an event to a sink", error)));
             }
           } catch (error) {
             warn("could not deliver an event to a sink", error);
@@ -276,8 +272,7 @@ export class MultiSink extends Router {
 }
 
 type Filter =
-  | { by: "name"; accepts: (name: string) => boolean }
-  | { by: "event"; accepts: (event: Event) => boolean };
+  { by: "name"; accepts: (name: string) => boolean } | { by: "event"; accepts: (event: Event) => boolean };
 
 /** Select records for a destination by name or by their complete contents. */
 export class FilterSink extends Wrapper {
@@ -311,7 +306,10 @@ export class FilterSink extends Wrapper {
     return new FilterSink(sink, { by: "event", accepts });
   }
 
-  private constructor(sink: Sink, private readonly filter: Filter) {
+  private constructor(
+    sink: Sink,
+    private readonly filter: Filter,
+  ) {
     super(sink);
     if (typeof filter?.accepts !== "function") {
       throw new TypeError("Use FilterSink.byName or FilterSink.byEvent with a predicate");

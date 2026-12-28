@@ -11,7 +11,14 @@ const source: Deployment = { service: "comments", node: { id: 5, regions: ["east
 const app = mtel.init({ source, sink: new mtel.TerminalSink({ showSource: true }) });
 
 const records: mtel.Event[] = [];
-const worker = mtel.createEmitter({ source, sink: { emit(row) { records.push(row); } } });
+const worker = mtel.createEmitter({
+  source,
+  sink: {
+    emit(row) {
+      records.push(row);
+    },
+  },
+});
 const queue: Array<() => Promise<void>> = [];
 const drain = AsyncLocalStorage.bind(async () => {
   for (const job of queue) await job();
@@ -47,12 +54,15 @@ function drainFrom(trigger: { request_id: string } | { batch_id: string }) {
 }
 await drainFrom({ batch_id: "Q1" });
 await worker.shutdown();
-assert.deepEqual(records.map((row) => [row.name, row.context]), [
-  ["send.completed", { request_id: "A", batch_id: "Q1" }],
-  ["send.failed", { request_id: "B" }],
-  ["retry.queued", { request_id: "B" }],
-  ["worker.idle", {}],
-]);
+assert.deepEqual(
+  records.map((row) => [row.name, row.context]),
+  [
+    ["send.completed", { request_id: "A", batch_id: "Q1" }],
+    ["send.failed", { request_id: "B" }],
+    ["retry.queued", { request_id: "B" }],
+    ["worker.idle", {}],
+  ],
+);
 assert.deepEqual(records[1].body.error, records[2].body.cause);
 assert.equal(records[1].body.attempt, 1);
 

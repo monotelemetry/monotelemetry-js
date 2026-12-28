@@ -21,9 +21,7 @@ test("Snowflake binds typed event batches and leaves the caller's session open",
     if (!req.url.startsWith("/queries/v1/query-request?")) return res.writeHead(400).end();
     queries.push(await json(req));
     if (fail) {
-      return res.end(
-        JSON.stringify({ success: false, code: "002003", message: "private details" }),
-      );
+      return res.end(JSON.stringify({ success: false, code: "002003", message: "private details" }));
     }
     res.end(JSON.stringify({ success: true, data: { rowtype: [], rowset: [], total: 0 } }));
   });

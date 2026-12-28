@@ -63,13 +63,9 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
   }
 
   const splat = info[Symbol.for("splat")];
-  const error = [
-    info,
-    info.err,
-    info.error,
-    info.message,
-    ...(Array.isArray(splat) ? splat : []),
-  ].find(types.isNativeError);
+  const error = [info, info.err, info.error, info.message, ...(Array.isArray(splat) ? splat : [])].find(
+    types.isNativeError,
+  );
   if (!error) return;
   const key = ["err", "error", "message"].find((key) => info[key] === error);
   const details = key && body[key];
@@ -207,11 +203,7 @@ export class LogStream extends Writable {
     };
   }
 
-  override write(
-    chunk: unknown,
-    encoding: BufferEncoding | WriteCallback = "utf8",
-    cb?: WriteCallback,
-  ) {
+  override write(chunk: unknown, encoding: BufferEncoding | WriteCallback = "utf8", cb?: WriteCallback) {
     const entries = chunk === null ? null : this.#entries(chunk);
     return typeof encoding === "function"
       ? super.write(entries, encoding)
@@ -222,9 +214,7 @@ export class LogStream extends Writable {
     const entries = chunk == null || typeof chunk === "function" ? chunk : this.#entries(chunk, true);
     if (this.#partial) warn("LogStream dropped an incomplete JSON log record");
     this.#partial = undefined;
-    return typeof encoding === "function"
-      ? super.end(entries, encoding)
-      : super.end(entries, encoding, cb);
+    return typeof encoding === "function" ? super.end(entries, encoding) : super.end(entries, encoding, cb);
   }
 
   override _write(entries: Entry[], _: BufferEncoding, done: WriteCallback) {

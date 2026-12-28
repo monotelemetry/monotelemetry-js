@@ -9,15 +9,19 @@ import type { Body, Event, EventBody, Sink, Source, Value } from "./index.js";
 import { current, immediateEncoders, reporting, runtime, type Emit, type Emitter } from "./runtime.js";
 import { attach, checkSink, finish, select, snapshot } from "./sinks.js";
 
-type Data<T> = T extends Value ? T
-  : T extends (...args: never[]) => unknown ? never
-  : T extends object ? { [K in keyof T]: Data<T[K]> }
-  : never;
+type Data<T> = T extends Value
+  ? T
+  : T extends (...args: never[]) => unknown
+    ? never
+    : T extends object
+      ? { [K in keyof T]: Data<T[K]> }
+      : never;
 
-type Input<T, Extra = never> =
-  T extends readonly unknown[] | ((...args: never[]) => unknown) ? never : {
-    [K in keyof T]: Data<T[K]> | Extra;
-  };
+type Input<T, Extra = never> = T extends readonly unknown[] | ((...args: never[]) => unknown)
+  ? never
+  : {
+      [K in keyof T]: Data<T[K]> | Extra;
+    };
 
 /** Configure an emitter with explicit source fields and a destination. */
 export interface Options<T extends object = Source> {

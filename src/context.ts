@@ -3,9 +3,13 @@ import { forwarded, runtime } from "./runtime.js";
 
 /** Read-only string fields shared across related work. */
 export type Fields = Readonly<Record<string, string>>;
-export type ScopeFields<T> = T & (Partial<Fields> | (
-  T extends readonly unknown[] | ((...args: never[]) => unknown) ? never : { [K in keyof T]: string | undefined }
-));
+export type ScopeFields<T> = T &
+  (
+    | Partial<Fields>
+    | (T extends readonly unknown[] | ((...args: never[]) => unknown)
+        ? never
+        : { [K in keyof T]: string | undefined })
+  );
 
 const { active } = runtime;
 const empty = Object.freeze({});

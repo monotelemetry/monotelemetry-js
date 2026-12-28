@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import type { IncomingHttpHeaders } from "node:http";
-import { unescape } from "node:querystring";
+import { unescape as decodeValue } from "node:querystring";
 import { toUSVString } from "node:util";
 import { bind, context, metadata, type Fields } from "./context.js";
 import { forwarded } from "./runtime.js";
@@ -59,11 +59,7 @@ function validState(raw: string) {
     const key = part.slice(0, sep);
     const value = part.slice(sep + 1);
     if (keys.size >= 32 || sep < 1 || keys.has(key)) return false;
-    if (
-      !/^(?:[a-z][a-z0-9_*\/-]{0,255}|[a-z0-9][a-z0-9_*\/-]{0,240}@[a-z][a-z0-9_*\/-]{0,13})$/.test(
-        key,
-      )
-    )
+    if (!/^(?:[a-z][a-z0-9_*\/-]{0,255}|[a-z0-9][a-z0-9_*\/-]{0,240}@[a-z][a-z0-9_*\/-]{0,13})$/.test(key))
       return false;
     if (!/^[ -~]{1,256}$/.test(value) || value.includes("=")) return false;
     keys.add(key);
@@ -81,7 +77,17 @@ function remoteFrom(headers: Carrier): Remote | undefined {
   return { parent, state: raw && validState(raw) ? raw : undefined };
 }
 
-const lifecycle = new Set(["aborted", "close", "data", "drain", "end", "error", "finish", "readable", "timeout"]);
+const lifecycle = new Set([
+  "aborted",
+  "close",
+  "data",
+  "drain",
+  "end",
+  "error",
+  "finish",
+  "readable",
+  "timeout",
+]);
 const tracked = new WeakSet<EventEmitter>();
 
 function bindLifecycle(stream: unknown) {
@@ -145,7 +151,7 @@ export function propagation() {
       if (invalidValue.test(value)) continue;
       const suffix = properties(parts);
       if (suffix === undefined) continue;
-      entries.set(key, unescape(value));
+      entries.set(key, decodeValue(value));
       if (suffix) annotations?.set(key, suffix);
       else annotations?.delete(key);
     }
@@ -169,8 +175,7 @@ export function propagation() {
       if (!token.test(key) || names.has(key) || !Object.hasOwn(values, key)) continue;
       const value = values[key]!;
       if (count >= 64 || key.length + value.length + 1 > 8192 - bytes) return previous ?? undefined;
-      const member =
-        key + "=" + encodeURIComponent(toUSVString(value)) + (annotations?.get(key) ?? "");
+      const member = key + "=" + encodeURIComponent(toUSVString(value)) + (annotations?.get(key) ?? "");
       const size = member.length + (count ? 2 : 0);
       if (bytes + size > 8192) return previous ?? undefined;
       outgoing.push(member);

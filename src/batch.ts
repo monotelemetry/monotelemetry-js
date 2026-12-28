@@ -9,10 +9,7 @@ export interface QueueOptions {
   maxBufferedBytes?: number;
 }
 
-export function queueLimits({
-  maxQueueSize = 8192,
-  maxBufferedBytes = 16 * 1024 * 1024,
-}: QueueOptions) {
+export function queueLimits({ maxQueueSize = 8192, maxBufferedBytes = 16 * 1024 * 1024 }: QueueOptions) {
   if (!Number.isSafeInteger(maxQueueSize) || maxQueueSize <= 0)
     throw new RangeError("maxQueueSize must be a positive integer");
   if (!Number.isSafeInteger(maxBufferedBytes) || maxBufferedBytes <= 0)
@@ -104,8 +101,7 @@ export class BatchSink implements Sink {
 
   #full(bytes: number) {
     return (
-      this.#pending >= this.#limits.maxQueueSize ||
-      this.#pendingBytes + bytes > this.#limits.maxBufferedBytes
+      this.#pending >= this.#limits.maxQueueSize || this.#pendingBytes + bytes > this.#limits.maxBufferedBytes
     );
   }
 

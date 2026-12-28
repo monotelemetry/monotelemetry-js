@@ -27,8 +27,7 @@ export class PostgresSink extends BatchSink {
    */
   constructor(client: Client | Pool, { table = "events", ...options }: SinkOptions = {}) {
     const parts = tableName(table, 2).split(".");
-    if (parts.some((part) => part.length > 63))
-      throw new TypeError("PostgreSQL identifier too long");
+    if (parts.some((part) => part.length > 63)) throw new TypeError("PostgreSQL identifier too long");
     const target = parts.map((part) => `"${part}"`).join(".");
     const sql = `INSERT INTO ${target} (time, name, body, source, context)
       SELECT * FROM jsonb_to_recordset($1::jsonb) AS e(
@@ -39,8 +38,7 @@ export class PostgresSink extends BatchSink {
         for (const wait of [50, 200, 0]) {
           try {
             const result = await client.query(sql, [data]);
-            if (result.rowCount !== rows.length)
-              throw new Error("PostgreSQL did not insert the full batch");
+            if (result.rowCount !== rows.length) throw new Error("PostgreSQL did not insert the full batch");
             return;
           } catch (error) {
             const code = (error as { code?: string } | null)?.code;

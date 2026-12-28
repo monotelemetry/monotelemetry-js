@@ -4,7 +4,7 @@ import { join, resolve, sep } from "node:path";
 import ts from "typescript";
 
 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
-const entries = Object.values(pkg.exports).flatMap(entry => entry.types ?? []);
+const entries = Object.values(pkg.exports).flatMap((entry) => entry.types ?? []);
 const options = {
   module: ts.ModuleKind.NodeNext,
   target: ts.ScriptTarget.ES2022,
@@ -29,13 +29,14 @@ function inspect(node, name, requireDoc = true) {
 
   const callable = ts.isFunctionLike(node) || (node.type && ts.isFunctionTypeNode(node.type));
   const docs = ts.getJSDocCommentsAndTags(node).filter(ts.isJSDoc);
-  if ((callable || requireDoc) && !docs.some(doc => doc.comment?.length)) {
+  if ((callable || requireDoc) && !docs.some((doc) => doc.comment?.length)) {
     missing.push(name + " needs a description");
   }
-  const snippets = ts.getJSDocTags(node)
-    .filter(tag => tag.tagName.text === "example")
-    .map(tag => ts.getTextOfJSDocComment(tag.comment)?.match(/^```ts\n([\s\S]+)\n```$/)?.[1])
-    .filter(code => code?.trim());
+  const snippets = ts
+    .getJSDocTags(node)
+    .filter((tag) => tag.tagName.text === "example")
+    .map((tag) => ts.getTextOfJSDocComment(tag.comment)?.match(/^```ts\n([\s\S]+)\n```$/)?.[1])
+    .filter((code) => code?.trim());
   if (callable && !snippets.length) missing.push(name + " needs a TypeScript @example");
   for (const code of snippets) examples.push({ name, code });
 
@@ -63,7 +64,7 @@ function inspect(node, name, requireDoc = true) {
 for (const entry of entries) {
   const source = program.getSourceFile(entry);
   if (!source) throw new Error("Missing declaration file " + entry);
-  if (!ts.getJSDocTags(source.statements[0]).some(tag => tag.tagName.text === "packageDocumentation")) {
+  if (!ts.getJSDocTags(source.statements[0]).some((tag) => tag.tagName.text === "packageDocumentation")) {
     missing.push(entry + " needs @packageDocumentation");
   }
   for (const item of checker.getExportsOfModule(checker.getSymbolAtLocation(source))) {
@@ -85,11 +86,13 @@ try {
   const samples = ts.createProgram(files, options);
   const result = samples.emit();
   if (result.emitSkipped) {
-    throw new Error(ts.formatDiagnostics(result.diagnostics, {
-      getCurrentDirectory: process.cwd,
-      getCanonicalFileName: file => file,
-      getNewLine: () => "\n",
-    }));
+    throw new Error(
+      ts.formatDiagnostics(result.diagnostics, {
+        getCurrentDirectory: process.cwd,
+        getCanonicalFileName: (file) => file,
+        getNewLine: () => "\n",
+      }),
+    );
   }
   for (const file of files) {
     execFileSync(process.execPath, [file.replace(/\.mts$/, ".mjs")], { timeout: 15000, stdio: "pipe" });

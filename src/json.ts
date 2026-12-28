@@ -25,12 +25,16 @@ export class JSONSink extends BatchSink {
     if (typeof stream?.write !== "function" || !stream.writable) {
       throw new TypeError("Expected a writable stream");
     }
-    super((rows) => new Promise<void>((resolve, reject) => {
-      stream.write(rows.join("\n") + "\n", "utf8", (error) => {
-        if (error) reject(error);
-        else resolve();
-      });
-    }), options);
+    super(
+      (rows) =>
+        new Promise<void>((resolve, reject) => {
+          stream.write(rows.join("\n") + "\n", "utf8", (error) => {
+            if (error) reject(error);
+            else resolve();
+          });
+        }),
+      options,
+    );
     this.#stream = stream.on("error", this.#onError);
   }
 

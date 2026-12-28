@@ -9,10 +9,7 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import * as mtel from "@monotelemetry/node";
 import { DuckDBSink } from "@monotelemetry/node/duckdb";
 
-const schema = await readFile(
-  new URL(import.meta.resolve("@monotelemetry/node/duckdb/schema.sql")),
-  "utf8",
-);
+const schema = await readFile(new URL(import.meta.resolve("@monotelemetry/node/duckdb/schema.sql")), "utf8");
 
 async function connect(t) {
   const db = await DuckDBInstance.create(":memory:", { enable_external_access: "false" });
@@ -107,7 +104,11 @@ test("a full database queue drops the newest event without blocking a second sin
   await query(connection, schema);
   const app = mtel.createEmitter({
     source: { service: "comments" },
-    sink: new mtel.MultiSink(new DuckDBSink(connection, { maxQueueSize: 2048 }), { emit(record) { received.push(record.name); } }),
+    sink: new mtel.MultiSink(new DuckDBSink(connection, { maxQueueSize: 2048 }), {
+      emit(record) {
+        received.push(record.name);
+      },
+    }),
   });
   const body = { recipients: ["U1"] };
   app.event("first", body);
@@ -121,9 +122,7 @@ test("a full database queue drops the newest event without blocking a second sin
   app.event("recovered");
   await app.shutdown();
   assert.equal(received.at(-1), "recovered");
-  assert.deepEqual(await query(connection, "SELECT count(*) FROM events WHERE name = 'queued'"), [
-    [2047n],
-  ]);
+  assert.deepEqual(await query(connection, "SELECT count(*) FROM events WHERE name = 'queued'"), [[2047n]]);
   const rows = await query(
     connection,
     "SELECT name, to_json(body) FROM events WHERE name <> 'queued' ORDER BY name",
@@ -161,11 +160,17 @@ test("nested filters decide once and native errors remain queryable", async (t) 
   await app.shutdown();
   assert.equal(calls, 6);
   assert.equal(evaluated, 3);
-  const rows = await query(connection, `
+  const rows = await query(
+    connection,
+    `
     SELECT body.index::INT, body.error.name::VARCHAR, body.error.message::VARCHAR,
            body.error.code::VARCHAR, body.error.stack::VARCHAR
-    FROM events ORDER BY 1`);
-  assert.deepEqual(rows, [0, 2, 4].map((i) => [i, "TypeError", "invalid input", "INVALID", error.stack]));
+    FROM events ORDER BY 1`,
+  );
+  assert.deepEqual(
+    rows,
+    [0, 2, 4].map((i) => [i, "TypeError", "invalid input", "INVALID", error.stack]),
+  );
 });
 
 test("body field names preserve values and bounded error chains through DuckDB", async (t) => {
@@ -181,15 +186,24 @@ test("body field names preserve values and bounded error chains through DuckDB",
   for (let i = 0; i < 100; i++) deep = new Error("retry", { cause: deep });
   const failed = new Error("workers failed", { cause: [new TypeError("worker offline")] });
   const inputs = [
-    error, "closed", { status: 503 }, new Error("code", { cause: 42n }),
-    new Error("cycle", { cause: circular }), deep, failed,
+    error,
+    "closed",
+    { status: 503 },
+    new Error("code", { cause: 42n }),
+    new Error("cycle", { cause: circular }),
+    deep,
+    failed,
   ];
   mtel.scope({ job_id: "J1" }).run(() => {
-    inputs.forEach((value, index) => app.event("job.failed", { index, error: value, reason: value }));
+    for (const [index, value] of inputs.entries())
+      app.event("job.failed", { index, error: value, reason: value });
   });
   await app.shutdown();
-  const rows = await query(connection, `
-    SELECT to_json(body) FROM events WHERE context.job_id = 'J1' ORDER BY body.index::INT`);
+  const rows = await query(
+    connection,
+    `
+    SELECT to_json(body) FROM events WHERE context.job_id = 'J1' ORDER BY body.index::INT`,
+  );
   const errors = rows.map(([row]) => {
     const { error, reason } = JSON.parse(row);
     assert.deepEqual(error, reason);
@@ -197,7 +211,9 @@ test("body field names preserve values and bounded error chains through DuckDB",
   });
   assert.equal(errors.length, inputs.length);
   assert.deepEqual(errors[0], {
-    name: "Error", message: error.message, stack: error.stack,
+    name: "Error",
+    message: error.message,
+    stack: error.stack,
     cause: { name: "TypeError", message: root.message, stack: root.stack, code: root.code },
   });
   assert.equal(root.cause, error);
@@ -242,7 +258,10 @@ test("closing a local emitter keeps a shared DuckDB sink open for the process", 
   mtel.init({ source: { service: "uploads" }, sink });
   const worker = mtel.createEmitter({
     source: { service: "indexer" },
-    sink: new mtel.MultiSink(new mtel.TraceIdSink(sink), mtel.FilterSink.byName(sink, () => false)),
+    sink: new mtel.MultiSink(
+      new mtel.TraceIdSink(sink),
+      mtel.FilterSink.byName(sink, () => false),
+    ),
   });
   mtel.event("file.uploaded");
   worker.event("file.indexed");
@@ -251,6 +270,8 @@ test("closing a local emitter keeps a shared DuckDB sink open for the process", 
   mtel.event("file.updated");
   await mtel.shutdown();
   assert.deepEqual(await query(connection, "SELECT name FROM events ORDER BY name"), [
-    ["file.indexed"], ["file.updated"], ["file.uploaded"],
+    ["file.indexed"],
+    ["file.updated"],
+    ["file.uploaded"],
   ]);
 });

@@ -1,8 +1,30 @@
+/**
+ * Send event batches through a pg client or pool.
+ * @packageDocumentation
+ */
+
 import { setTimeout as delay } from "node:timers/promises";
 import type { Client, Pool } from "pg";
 import { BatchSink, jsonArray, tableName, type SinkOptions } from "./batch.js";
 
+/** Batch event records for an existing PostgreSQL table. */
 export class PostgresSink extends BatchSink {
+  /**
+   * Use a caller-owned PostgreSQL pool. Drain the emitter before closing the client.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * import type { Pool } from "pg";
+   * import { PostgresSink } from "@monotelemetry/node/postgres";
+   * async function recordUpload(pool: Pool) {
+   *   const sink = new PostgresSink(pool, { table: "events" });
+   *   const app = mtel.createEmitter({ source: { service: "uploads" }, sink });
+   *   app.event("file.uploaded", { size_bytes: 4096 });
+   *   await app.shutdown();
+   * }
+   * ```
+   */
   constructor(client: Client | Pool, { table = "events", ...options }: SinkOptions = {}) {
     const parts = tableName(table, 2).split(".");
     if (parts.some((part) => part.length > 63))

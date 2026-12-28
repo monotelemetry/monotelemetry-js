@@ -67,7 +67,7 @@
   "scripts": {
     "build": "tsc",
     "prepack": "npm run build",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "test": "npm run build && node scripts/check-docs.mjs && node --test test/*.test.mjs"
   },
   "peerDependencies": {
     "@clickhouse/client": "*",

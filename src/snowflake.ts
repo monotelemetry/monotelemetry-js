@@ -1,3 +1,8 @@
+/**
+ * Store events using an open snowflake-sdk connection.
+ * @packageDocumentation
+ */
+
 import type { Connection } from "snowflake-sdk";
 import { BatchSink, jsonArray, tableName, type SinkOptions } from "./batch.js";
 
@@ -6,7 +11,24 @@ SELECT TO_TIMESTAMP_NTZ(value:time::VARCHAR, 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"'),
        value:name::VARCHAR, value:body, value:source, value:context
 FROM TABLE(FLATTEN(INPUT => PARSE_JSON(?)))`;
 
+/** Batch event records for an existing Snowflake table. */
 export class SnowflakeSink extends BatchSink {
+  /**
+   * Use a caller-owned Snowflake connection. Drain the emitter before closing the client.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * import type { Connection } from "snowflake-sdk";
+   * import { SnowflakeSink } from "@monotelemetry/node/snowflake";
+   * async function recordUpload(connection: Connection) {
+   *   const sink = new SnowflakeSink(connection, { table: "events" });
+   *   const app = mtel.createEmitter({ source: { service: "uploads" }, sink });
+   *   app.event("file.uploaded", { size_bytes: 4096 });
+   *   await app.shutdown();
+   * }
+   * ```
+   */
   constructor(connection: Connection, { table = "events", ...options }: SinkOptions = {}) {
     const target = tableName(table, 3);
     super(async (rows) => {

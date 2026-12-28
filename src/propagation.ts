@@ -114,6 +114,17 @@ function bindLifecycle(stream: unknown) {
   }
 }
 
+/**
+ * Create adapters for W3C Baggage and Trace Context. Install them only on trusted routes and clients.
+ *
+ * @example
+ * ```ts
+ * import * as mtel from "@monotelemetry/node";
+ * const transport = mtel.propagation();
+ * const incoming = { baggage: "file_id=F42" };
+ * transport.receive(incoming).run(() => console.log(mtel.context()));
+ * ```
+ */
 export function propagation() {
   if (arguments.length) throw new TypeError("propagation() takes no options");
 
@@ -181,22 +192,92 @@ export function propagation() {
     return headers;
   }
 
-  function receive(headers: Carrier) {
+  function receive(headers: Carrier): ReturnType<typeof bind> {
     const annotations = new Map<string, string>();
     const fields = decode(headers, annotations);
     return bind(fields, remoteFrom(headers), annotations);
   }
 
   return {
+    /**
+     * Capture missing baggage fields and forwarding state. Call run to bind them for this work.
+     *
+     * @example
+     * ```ts
+     * import * as mtel from "@monotelemetry/node";
+     * const transport = mtel.propagation();
+     * const incoming = transport.receive({ baggage: "file_id=F42" });
+     * incoming.run(() => console.log(mtel.context().file_id));
+     * ```
+     */
     receive,
+    /**
+     * Read valid baggage fields that are absent locally without activating them.
+     *
+     * @example
+     * ```ts
+     * import * as mtel from "@monotelemetry/node";
+     * const transport = mtel.propagation();
+     * const fields = transport.extract({ baggage: "file_id=F42" });
+     * console.log(fields.file_id);
+     * ```
+     */
     extract,
+    /**
+     * Encode active fields, preserving existing outgoing members and their properties.
+     *
+     * @example
+     * ```ts
+     * import * as mtel from "@monotelemetry/node";
+     * const transport = mtel.propagation();
+     * mtel.scope({ file_id: "F42" }).run(() => {
+     *   console.log(transport.baggage("project_id=P7"));
+     * });
+     * ```
+     */
     baggage,
+    /**
+     * Copy headers and add missing baggage. Forward Trace Context only when both trace headers are absent.
+     *
+     * @example
+     * ```ts
+     * import * as mtel from "@monotelemetry/node";
+     * const transport = mtel.propagation();
+     * const headers = mtel.scope({ file_id: "F42" }).run(() => transport.inject());
+     * console.log(headers.get("baggage"));
+     * ```
+     */
     inject,
+    /**
+     * Bind incoming context for downstream handlers on a trusted HTTP route.
+     *
+     * @example
+     * ```ts
+     * import * as mtel from "@monotelemetry/node";
+     * const transport = mtel.propagation();
+     * const request = { headers: { baggage: "file_id=F42" } };
+     * transport.middleware(request, {}, () => console.log(mtel.context()));
+     * ```
+     */
     middleware(req: { headers: IncomingHttpHeaders }, res: unknown, next: () => void) {
       bindLifecycle(req);
       bindLifecycle(res);
       receive(req.headers).run(next);
     },
+    /**
+     * Wrap fetch for trusted destinations. Propagated requests reject automatic redirects.
+     *
+     * @example
+     * ```ts
+     * import * as mtel from "@monotelemetry/node";
+     * const transport = mtel.propagation();
+     * const send = transport.fetch(async (_url, options) => {
+     *   return new Response(new Headers(options?.headers).get("baggage"));
+     * });
+     * const reply = await mtel.scope({ file_id: "F42" }).run(() => send("https://index.internal"));
+     * console.log(await reply.text());
+     * ```
+     */
     fetch(client: typeof fetch = globalThis.fetch): typeof fetch {
       return (input, init) => {
         const request = input instanceof Request ? input : undefined;

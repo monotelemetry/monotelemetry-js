@@ -18,6 +18,19 @@ export abstract class TraceIdWrapper extends Wrapper {
   }
 }
 
+/**
+ * Fill a missing context.trace_id from a forwarded W3C traceparent.
+ *
+ * @example
+ * ```ts
+ * import * as mtel from "@monotelemetry/node";
+ * const sink = new mtel.TraceIdSink(new mtel.TerminalSink());
+ * const app = mtel.createEmitter({ source: {}, sink });
+ * const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+ * mtel.propagation().receive({ traceparent }).run(() => app.event("file.uploaded"));
+ * await app.shutdown();
+ * ```
+ */
 export class TraceIdSink extends TraceIdWrapper {
   protected traceId() {
     return incomingTraceId();

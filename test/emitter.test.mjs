@@ -222,7 +222,7 @@ test("filters run at the right stage and fan-out isolates each branch", async ()
   await app.shutdown();
 });
 
-test("nested filters check the name once before building and filtering the event", async (t) => {
+test("nested filters check the name once before reading the body", async () => {
   const calls = [];
   const sink = new mtel.TraceIdSink(
     mtel.FilterSink.byEvent(
@@ -240,14 +240,19 @@ test("nested filters check the name once before building and filtering the event
     ),
   );
   const app = mtel.createEmitter({ source: {}, sink });
-  t.mock.method(Error, "captureStackTrace", () => { calls.push("location"); });
-  app.event("ignored");
-  app.event("accepted");
+  const body = {
+    get value() {
+      calls.push("body");
+      return 42;
+    },
+  };
+  app.event("ignored", body);
+  app.event("accepted", body);
   await app.flush();
   assert.deepEqual(calls, [
     "name ignored",
     "name accepted",
-    "location",
+    "body",
     "event accepted",
     "emit accepted",
   ]);

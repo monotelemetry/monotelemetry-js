@@ -1,9 +1,31 @@
+/**
+ * Send event batches to an existing ClickHouse table with `@clickhouse/client`.
+ * @packageDocumentation
+ */
+
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import type { ClickHouseClient } from "@clickhouse/client";
 import { BatchSink, tableName, type SinkOptions } from "./batch.js";
 
+/** Batch event records for an existing ClickHouse table. */
 export class ClickHouseSink extends BatchSink {
+  /**
+   * Use a caller-owned ClickHouse client. Drain the emitter before closing the client.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * import type { ClickHouseClient } from "@clickhouse/client";
+   * import { ClickHouseSink } from "@monotelemetry/node/clickhouse";
+   * async function recordUpload(client: ClickHouseClient) {
+   *   const sink = new ClickHouseSink(client, { table: "events" });
+   *   const app = mtel.createEmitter({ source: { service: "uploads" }, sink });
+   *   app.event("file.uploaded", { size_bytes: 4096 });
+   *   await app.shutdown();
+   * }
+   * ```
+   */
   constructor(client: ClickHouseClient, { table = "events", ...options }: SinkOptions = {}) {
     const [name, database] = tableName(table, 2).split(".").reverse();
     const target = database ? "{database:Identifier}.{table:Identifier}" : "{table:Identifier}";

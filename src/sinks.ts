@@ -1,8 +1,7 @@
 import { types } from "node:util";
-import { pinoLevels } from "./adapters.js";
 import { warn } from "./diagnostics.js";
-import type { Event, Source } from "./index.js";
-import { reporting, runtime } from "./runtime.js";
+import type { Body, Event, Source } from "./index.js";
+import { runtime } from "./runtime.js";
 
 /** A destination for records. Return a promise when the emitter should track asynchronous delivery. */
 export interface Sink {
@@ -61,23 +60,15 @@ export interface Sink {
   shutdown?(): void | Promise<void>;
 }
 
-const terminalColors = new Map([
-  ["ERROR", 31],
-  ["WARN", 33],
-  ["INFO", 32],
-  ["DEBUG", 35],
-  ["TRACE", 90],
-]);
-
 function terminalLabel(value: string) {
   return JSON.stringify(value).slice(1, -1);
 }
 
-/** Write human-readable records to standard error. */
+/** Write UTC time, event name, body and context.* fields to standard error. */
 export class TerminalSink implements Sink {
   /** Whether output includes terminal colors. */
   readonly color: boolean;
-  /** Whether source fields are shown alongside the body and context. */
+  /** Whether to include source.* fields. Defaults to false. */
   readonly showSource: boolean;
 
   /**
@@ -108,28 +99,21 @@ export class TerminalSink implements Sink {
    * ```
    */
   emit(record: Event) {
-    const native = reporting.getStore()?.native;
-    const level = native?.logger ? native.level ?? record.body.level : undefined;
-    const text = native?.logger === "pino" && typeof level === "number" ? pinoLevels.get(level) : level;
-    const label = typeof text === "string" && text ? terminalLabel(text.toUpperCase()) : "EVENT";
-    const tag = label.padEnd(5);
-    const parts = [
-      record.time,
-      this.color ? "\x1b[" + (terminalColors.get(label) ?? 36) + "m" + tag + "\x1b[0m" : tag,
-      terminalLabel(record.name),
-    ];
-    for (const [key, value] of Object.entries(record.body)) {
-      if (key === "level" && label !== "EVENT" && value === level) continue;
-      if (value !== undefined) parts.push(terminalLabel(key) + "=" + JSON.stringify(value));
-    }
-    for (const [key, value] of Object.entries(record.source)) {
-      if (this.showSource || key === "component" || key === "code_location") {
-        parts.push(terminalLabel(key) + "=" + JSON.stringify(value));
+    const time = new Date(record.time).toISOString();
+    const name = terminalLabel(record.name);
+    const parts = this.color
+      ? ["\x1b[2m" + time + "\x1b[0m", "\x1b[1;32m" + name + "\x1b[0m"]
+      : [time, name];
+    const fields = (prefix: string, values: Body) => {
+      for (const [key, value] of Object.entries(values)) {
+        if (value === undefined) continue;
+        const label = prefix + terminalLabel(key) + "=";
+        parts.push((this.color ? "\x1b[2m" + label + "\x1b[0m" : label) + JSON.stringify(value));
       }
-    }
-    for (const [key, value] of Object.entries(record.context)) {
-      parts.push(terminalLabel(key) + "=" + JSON.stringify(value));
-    }
+    };
+    fields("", record.body);
+    if (this.showSource) fields("source.", record.source);
+    fields("context.", record.context);
     process.stderr.write(parts.join(" ") + "\n");
   }
 }

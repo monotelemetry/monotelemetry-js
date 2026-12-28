@@ -61,14 +61,13 @@ test("packaged CommonJS and TypeScript ESM consumers need no optional dependenci
     const { status, stdout, stderr } = spawnSync(process.execPath, [path], { cwd, encoding: "utf8" });
     assert.equal(status, 0, stderr);
     assert.equal(stdout, "");
-    const [time, label, name, ...fields] = stderr.trim().split(" ");
-    assert.equal(new Date(time).toISOString(), time);
-    assert.equal(label, "EVENT");
+    const [time, name, ...fields] = stderr.trim().split(" ");
+    assert.equal(time, new Date(time).toISOString());
     assert.equal(name, "comment.posted");
-    assert.ok(fields.some((field) => field.startsWith('code_location="' + path + ":")));
+    assert.ok(fields.some((field) => field.startsWith('source.code_location="' + path + ":")));
     for (const field of [
-      'service="comments"', 'component="publish"', "characters=128", "mentions=2",
-      'user_id="U7"', 'post_id="P42"', 'comment_id="C9"',
+      'source.service="comments"', 'source.component="publish"', "characters=128", "mentions=2",
+      'context.user_id="U7"', 'context.post_id="P42"', 'context.comment_id="C9"',
     ]) {
       assert.ok(fields.includes(field), stderr);
     }

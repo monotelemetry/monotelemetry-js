@@ -436,19 +436,17 @@ test("JSON values keep their wire representation across async sinks", async () =
   }
 });
 
-test("terminal keeps domain levels, escapes newlines and recognizes native log levels", async (t) => {
+test("terminal distinguishes context, hides source and preserves captured log fields", async (t) => {
   const lines = [];
   t.mock.method(process.stderr, "write", (line) => { lines.push(line); return true; });
   const sink = new mtel.TerminalSink({ color: false });
   const app = mtel.createEmitter({ source: { service: "comments" }, sink });
-  app.scope({ post_id: "P42" }).run(() => app.event("comment.posted", { level: "user", note: "a\nb" }));
+  app.scope({ post_id: "P42" }).run(() => app.event("comment.posted", { post_id: "local", note: "a\nb" }));
   app.logStream().end('{"level":40,"msg":"late"}\n');
   await app.shutdown();
   assert.equal(lines.length, 2);
-  assert.match(lines[0], / EVENT comment\.posted level="user" note="a\\nb" .* post_id="P42"\n$/);
-  assert.doesNotMatch(lines[0], /service=/);
-  assert.match(lines[1], / WARN  log msg="late"/);
-  assert.doesNotMatch(lines[1], /level=/);
+  assert.match(lines[0], /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z comment\.posted post_id="local" note="a\\nb" context\.post_id="P42"\n$/);
+  assert.match(lines[1], /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z log level=40 msg="late"\n$/);
 });
 
 test("log diagnostics ignore split records and never print malformed input", async (t) => {

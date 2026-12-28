@@ -17,7 +17,7 @@ Save this as `main.mjs`.
 ```js
 import * as mtel from "@monotelemetry/node";
 
-mtel.init("uploads", new mtel.TerminalSink({ showSource: true }));
+mtel.init("uploads", new mtel.TerminalSink());
 
 mtel.scope({ project_id: "P7", file_id: "F42" }).run(() => {
   mtel.event("file.uploaded", { size_bytes: 4096 });
@@ -27,10 +27,10 @@ mtel.scope({ project_id: "P7", file_id: "F42" }).run(() => {
 await mtel.shutdown();
 ```
 
-Run `node main.mjs`. Look for `file.uploaded` and `file.indexed` in the terminal. Both lines should include `service="uploads"`, `project_id="P7"` and `file_id="F42"`.
+Run `node main.mjs`. Look for `file.uploaded` and `file.indexed` in the terminal. Both lines should include `context.project_id="P7"` and `context.file_id="F42"`.
 
 - **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `page_count`.
-- **Source** describes where the event came from. The emitter supplies `service`.
+- **Source** describes where the event came from. The emitter supplies `service`. The terminal hides source fields by default.
 - **Context** carries the IDs shared by both events. `mtel.scope(...)` captures the current IDs and overlays your fields. `run` activates them for the callback and the async work it starts.
 
 ## Carry IDs into asynchronous work
@@ -59,11 +59,13 @@ await file.run(async () => {
 await mtel.shutdown();
 ```
 
-Run `node main.mjs` again. Both events should still carry `project_id="P7"` and `file_id="F42"`.
+Run `node main.mjs` again. Both events should still carry `context.project_id="P7"` and `context.file_id="F42"`.
 
 ## Choose a destination
 
-Pass a sink to `mtel.init` once at startup. `TerminalSink` writes to standard error. To store events, [install the driver and create the table](https://monotelemetry.io/docs/sdk/nodejs#database-sinks).
+Pass a sink to `mtel.init` once at startup. `TerminalSink` writes a summary to standard error. Use `new mtel.JSONSink()` for [JSON Lines](https://monotelemetry.io/docs/sdk/nodejs#json-lines) on standard output.
+
+To store events, [install the driver and create the table](https://monotelemetry.io/docs/sdk/nodejs#database-sinks).
 
 Call `await mtel.shutdown()` after active tasks finish and before closing database clients. Use `await mtel.flush()` when more events will follow. Delivery failures go to standard error.
 

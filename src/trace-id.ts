@@ -3,23 +3,20 @@ import type { Event } from "./index.js";
 import { incomingTraceId } from "./propagation.js";
 import { prepare, select, Wrapper } from "./sinks.js";
 
-export abstract class TraceIdWrapper extends Wrapper {
-  protected abstract traceId(): string | undefined;
+export abstract class ContextWrapper extends Wrapper {
+  protected abstract enrich(record: Event): Event;
 
   [prepare](name: string) {
     const target = select(this.sink, name);
     if (!target) return;
     return {
-      emit: (record: Event) => {
-        const id = this.traceId();
-        return target.emit(id ? addContext(record, "trace_id", id) : record);
-      },
+      emit: (record: Event) => target.emit(this.enrich(record)),
     };
   }
 }
 
 /**
- * Fill a missing context.trace_id from a forwarded W3C traceparent.
+ * Copy the forwarded W3C trace ID when both trace_id and span_id are absent from the event context.
  *
  * @example
  * ```ts
@@ -31,8 +28,10 @@ export abstract class TraceIdWrapper extends Wrapper {
  * await app.shutdown();
  * ```
  */
-export class TraceIdSink extends TraceIdWrapper {
-  protected traceId() {
-    return incomingTraceId();
+export class TraceIdSink extends ContextWrapper {
+  protected enrich(record: Event) {
+    if (Object.hasOwn(record.context, "span_id")) return record;
+    const id = incomingTraceId();
+    return id ? addContext(record, "trace_id", id) : record;
   }
 }

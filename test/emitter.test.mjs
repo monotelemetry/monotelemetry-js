@@ -229,7 +229,7 @@ test("log streams use the active emitter and spans keep the one captured at star
   });
   assert.deepEqual(
     local.map((r) => r.name),
-    ["log", "span.started", "indexed", "span.ended"],
+    ["log", "span", "indexed"],
   );
   assert.ok(local.every((r) => r.context.file_id === "F42"));
   for (const record of [...local, ...other]) {
@@ -418,7 +418,7 @@ test("a broken name filter leaves native events, logs and spans available to oth
   const span = provider.getTracer("comments").startSpan("index");
   span.addEvent("indexed");
   span.end();
-  assert.deepEqual(seen, ["comment.posted", "log", "span.started", "indexed", "span.ended"]);
+  assert.deepEqual(seen, ["comment.posted", "log", "span", "indexed"]);
   assert.equal(stderr().match(/could not filter/g)?.length, 1);
   await processor.forceFlush();
   await provider.shutdown();

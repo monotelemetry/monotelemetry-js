@@ -15,6 +15,7 @@ interface Origin {
 export type Emit = (name: string, body?: EventBody) => void;
 
 export interface Emitter {
+  spanProcessors?: number;
   source: Source;
   emit(caller: Emit, name: string, body?: EventBody): void;
   capture(record: Captured): void;
@@ -24,6 +25,7 @@ export interface Emitter {
 }
 
 interface Runtime {
+  spanProcessors?: number;
   active: AsyncLocalStorage<Bindings>;
   forwarded?: AsyncLocalStorage<unknown>;
   reporting: AsyncLocalStorage<Origin>;

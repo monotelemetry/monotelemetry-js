@@ -2,7 +2,7 @@ import type { SpanContext } from "@opentelemetry/api";
 import type { Captured, Flush, NativeRecord } from "./adapters.js";
 import { context, type Fields } from "./context.js";
 import type { createEmitter } from "./emitter.js";
-import { current, type Emitter } from "./runtime.js";
+import { current, runtime, type Emitter } from "./runtime.js";
 import type { Body } from "./index.js";
 import { correlate, suppressed, suppressDeliveryTracing, traceContext } from "./trace.js";
 
@@ -80,6 +80,9 @@ function spanBody(span: RecordedSpan) {
 export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
   suppressDeliveryTracing();
   const bound = app?.run(current);
+  const owner = bound ?? runtime;
+  owner.spanProcessors = (owner.spanProcessors ?? 0) + 1;
+  let closed = false;
   const scopes = new WeakMap<RecordedSpan, { emitter: Emitter; context: Fields; span?: SpanContext }>();
   const pending = new Set<Flush>();
   let flushing: Promise<void> | undefined;
@@ -115,7 +118,7 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
      * ```
      */
     onStart(span: RecordedSpan) {
-      if (suppressed()) return;
+      if (closed || suppressed()) return;
       const emitter = bound ?? current();
       if (!emitter) return;
       scopes.set(span, { emitter, context: context(), span: traceContext(span.spanContext()) });
@@ -140,7 +143,7 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
      */
     onEnd(span: RecordedSpan) {
       const saved = scopes.get(span);
-      if (!saved) return;
+      if (closed || !saved) return;
       scopes.delete(span);
       const { emitter } = saved;
       emitter.track(pending);
@@ -216,6 +219,12 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
      * await provider.shutdown();
      * ```
      */
-    shutdown: flush,
+    shutdown() {
+      if (!closed) {
+        closed = true;
+        if (owner.spanProcessors) owner.spanProcessors--;
+      }
+      return flush();
+    },
   };
 }

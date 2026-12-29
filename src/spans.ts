@@ -1,8 +1,8 @@
 import type { SpanContext } from "@opentelemetry/api";
-import type { Captured, Entry, Flush, NativeRecord } from "./adapters.js";
-import { context } from "./context.js";
+import type { Captured, Flush, NativeRecord } from "./adapters.js";
+import { context, type Fields } from "./context.js";
 import type { createEmitter } from "./emitter.js";
-import { current } from "./runtime.js";
+import { current, runtime, type Emitter } from "./runtime.js";
 import type { Body } from "./index.js";
 import { correlate, suppressed, suppressDeliveryTracing, traceContext } from "./trace.js";
 
@@ -80,7 +80,10 @@ function spanBody(span: RecordedSpan) {
 export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
   suppressDeliveryTracing();
   const bound = app?.run(current);
-  const scopes = new WeakMap<object, Entry & { span?: SpanContext }>();
+  const owner = bound ?? runtime;
+  owner.spanProcessors = (owner.spanProcessors ?? 0) + 1;
+  let closed = false;
+  const scopes = new WeakMap<RecordedSpan, { emitter: Emitter; context: Fields; span?: SpanContext }>();
   const pending = new Set<Flush>();
   let flushing: Promise<void> | undefined;
 
@@ -115,24 +118,13 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
      * ```
      */
     onStart(span: RecordedSpan) {
-      if (suppressed()) return;
+      if (closed || suppressed()) return;
       const emitter = bound ?? current();
       if (!emitter) return;
-      const attributes = structuredClone(span.attributes) as Body;
-      scopes.set(span, {
-        emitter,
-        span: traceContext(span.spanContext()),
-        record: {
-          name: "span.started",
-          time: timestamp(span.startTime),
-          native: { scope: span.instrumentationScope, resource: span.resource, attributes },
-          context: context(),
-          body: { ...spanBody(span), ...(Object.keys(attributes).length && { attributes }) },
-        },
-      });
+      scopes.set(span, { emitter, context: context(), span: traceContext(span.spanContext()) });
     },
     /**
-     * Deliver the span start, its events and its end when the tracer finishes the span.
+     * Emit a completed span at its start time and each span event at its own time.
      *
      * @example
      * ```ts
@@ -151,39 +143,24 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
      */
     onEnd(span: RecordedSpan) {
       const saved = scopes.get(span);
-      if (!saved) return;
+      if (closed || !saved) return;
       scopes.delete(span);
-      const { record, emitter } = saved;
+      const { emitter } = saved;
       emitter.track(pending);
       const capture = (entry: Captured) => emitter.capture(correlate(entry, saved.span));
-      capture(record);
       const scope = span.instrumentationScope;
       const resource = span.resource;
-      for (const event of span.events) {
-        const attributes = (event.attributes ?? {}) as Body;
-        capture({
-          context: record.context,
-          name: event.name,
-          time: timestamp(event.time),
-          native: {
-            scope,
-            resource,
-            attributes,
-            event: true,
-            droppedAttributesCount: event.droppedAttributesCount,
-          },
-          body: attributes,
-        });
-      }
+      const elapsed = (span.endTime[0] - span.startTime[0]) * 1e9 + span.endTime[1] - span.startTime[1];
       const { droppedAttributesCount, droppedEventsCount, droppedLinksCount } = span;
       const attributes = span.attributes as Body;
       capture({
-        context: record.context,
-        name: "span.ended",
-        time: timestamp(span.endTime),
+        context: saved.context,
+        name: "span",
+        time: timestamp(span.startTime),
         native: { scope, resource, attributes, droppedAttributesCount },
         body: {
           ...spanBody(span),
+          ...(elapsed >= 0 && Number.isFinite(elapsed) && { duration_s: elapsed / 1e9 }),
           status: ["unset", "ok", "error"][span.status.code],
           ...(span.status.message && { status_message: span.status.message }),
           attributes,
@@ -199,6 +176,22 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
           })),
         },
       });
+      for (const event of span.events) {
+        const attributes = (event.attributes ?? {}) as Body;
+        capture({
+          context: saved.context,
+          name: event.name,
+          time: timestamp(event.time),
+          native: {
+            scope,
+            resource,
+            attributes,
+            event: true,
+            droppedAttributesCount: event.droppedAttributesCount,
+          },
+          body: attributes,
+        });
+      }
     },
     /**
      * Drain pending writes for captured spans.
@@ -226,6 +219,12 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
      * await provider.shutdown();
      * ```
      */
-    shutdown: flush,
+    shutdown() {
+      if (!closed) {
+        closed = true;
+        if (owner.spanProcessors) owner.spanProcessors--;
+      }
+      return flush();
+    },
   };
 }

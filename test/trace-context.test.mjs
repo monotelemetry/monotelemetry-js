@@ -6,8 +6,9 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { context, trace, ROOT_CONTEXT } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
-import { TracerProvider } from "@opentelemetry/sdk-trace";
+import { AlwaysOffSampler, TracerProvider } from "@opentelemetry/sdk-trace";
 import * as mtel from "@monotelemetry/node";
+import { spanProcessor } from "@monotelemetry/node/opentelemetry";
 
 test("OTLP captures the active OpenTelemetry span at emission and keeps domain IDs independent", async (t) => {
   const manager = new AsyncLocalStorageContextManager().enable();
@@ -91,4 +92,53 @@ test("OTLP captures the active OpenTelemetry span at emission and keeps domain I
       ids,
     );
   }
+});
+
+test("span processors correlate only their emitters, including unsampled work", async (t) => {
+  context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  const events = [];
+  const sink = { emit: (event) => events.push(event) };
+  const app = mtel.createEmitter({ source: {}, sink });
+  const other = mtel.createEmitter({ source: {}, sink });
+  const processor = spanProcessor(app);
+  const provider = new TracerProvider({
+    sampler: new AlwaysOffSampler(),
+    spanProcessors: [processor],
+  });
+  t.after(async () => {
+    context.disable();
+    await provider.shutdown();
+    await app.shutdown();
+    await other.shutdown();
+  });
+  const tracer = provider.getTracer("storage");
+  await app.scope({ file_id: "F42" }).run(() =>
+    tracer.startActiveSpan("read", async (parent) => {
+      const { traceId, spanId } = parent.spanContext();
+      mtel.event("file.opened");
+      other.event("independent");
+      const child = await tracer.startActiveSpan("lookup", async (span) => {
+        await setImmediate();
+        app.event("cache.miss");
+        mtel.scope({ trace_id: "explicit" }).run(() => app.event("explicit"));
+        assert.equal(mtel.propagation().inject().get("baggage"), "file_id=F42");
+        span.end();
+        return span.spanContext().spanId;
+      });
+      assert.notEqual(child, spanId);
+      const shared = spanProcessor();
+      await processor.shutdown();
+      await processor.shutdown();
+      other.event("shared");
+      await shared.shutdown();
+      app.event("detached");
+      parent.end();
+      const fields = { file_id: "F42" };
+      const outer = { ...fields, trace_id: traceId, span_id: spanId };
+      assert.deepEqual(
+        events.map((event) => event.context),
+        [outer, fields, { ...outer, span_id: child }, { ...fields, trace_id: "explicit" }, outer, fields],
+      );
+    }),
+  );
 });

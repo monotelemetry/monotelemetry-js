@@ -1,5 +1,6 @@
 import type { Context, ContextManager, SpanContext } from "@opentelemetry/api";
 import type { Captured, NativeRecord } from "./adapters.js";
+import type { Fields } from "./context.js";
 import { reporting, runtime } from "./runtime.js";
 
 interface TraceHooks {
@@ -87,12 +88,22 @@ export function currentSpan() {
   return native ? native.span : traceContext();
 }
 
+export function withSpanIds(fields: Fields, span: SpanContext): Fields {
+  const hasTrace = Object.hasOwn(fields, "trace_id");
+  const hasSpan = Object.hasOwn(fields, "span_id");
+  if (hasTrace && hasSpan) return fields;
+  if ((hasTrace && fields.trace_id !== span.traceId) || (hasSpan && fields.span_id !== span.spanId)) {
+    return fields;
+  }
+  return { trace_id: span.traceId, span_id: span.spanId, ...fields };
+}
+
 export function correlate(record: Captured, span: SpanContext | undefined): Captured {
   if (!span) return record;
   const native = { ...record.native, span };
   return {
     ...record,
     native,
-    context: { trace_id: span.traceId, span_id: span.spanId, ...record.context },
+    context: withSpanIds(record.context, span),
   };
 }

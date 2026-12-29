@@ -8,6 +8,7 @@ import { caughtValue } from "./errors.js";
 import type { Body, Event, EventBody, Sink, Source, Value } from "./index.js";
 import { current, immediateEncoders, reporting, runtime, type Emit, type Emitter } from "./runtime.js";
 import { attach, checkSink, finish, select, snapshot } from "./sinks.js";
+import { traceContext, withSpanIds } from "./trace.js";
 
 type Data<T> = T extends Value
   ? T
@@ -97,17 +98,19 @@ function emitter<T extends object>(options: Options<T>): Emitter {
     return closing ?? drain("flush");
   }
 
-  function emit(caller: Emit, name: string, body: EventBody = {}): void {
+  function emit(this: Emitter, caller: Emit, name: string, body: EventBody = {}): void {
     try {
       const target = destination(name);
       if (!target || closing) return;
+      const fields = context();
+      const span = runtime.spanProcessors || this.spanProcessors ? traceContext() : undefined;
       reporting.run({}, () =>
         write(target, {
           time: new Date().toISOString(),
           name,
           body: eventBody(body),
           source: origin(source, caller),
-          context: context(),
+          context: span ? withSpanIds(fields, span) : fields,
         }),
       );
     } catch (error) {

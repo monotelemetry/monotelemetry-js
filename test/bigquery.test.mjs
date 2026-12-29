@@ -35,7 +35,7 @@ test("BigQuery preserves microseconds from high-resolution span timestamps", asy
   const sink = new BigQuerySink({ insert: async (rows) => batches.push(rows) });
   sink.emit({
     time: "2026-12-25T07:15:00.123456789Z",
-    name: "span.started",
+    name: "span",
     body: {},
     source: {},
     context: {},

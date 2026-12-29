@@ -272,19 +272,19 @@ test("a delayed field scope restores incoming headers independently of the activ
           traced.push(event);
         },
       }),
-      new otel.TraceIdSink({
+      new otel.SpanContextSink({
         emit(event) {
           active.push(event);
         },
       }),
       new mtel.TraceIdSink(
-        new otel.TraceIdSink({
+        new otel.SpanContextSink({
           emit(event) {
             first.push(event);
           },
         }),
       ),
-      new otel.TraceIdSink(
+      new otel.SpanContextSink(
         new mtel.TraceIdSink({
           emit(event) {
             second.push(event);
@@ -303,6 +303,8 @@ test("a delayed field scope restores incoming headers independently of the activ
           await setImmediate();
           mtel.event("comment.posted");
           mtel.scope({ trace_id: "" }).run(() => mtel.event("comment.edited"));
+          mtel.scope({ span_id: "other" }).run(() => mtel.event("job.conflicting"));
+          mtel.scope({ span_id: span.spanId }).run(() => mtel.event("job.matching"));
           assert.deepEqual(Object.fromEntries(wire.inject()), {
             baggage: "post_id=P42",
             traceparent: parent,
@@ -320,10 +322,16 @@ test("a delayed field scope restores incoming headers independently of the activ
   );
   assert.deepEqual(plain[0].context, { post_id: "P42" });
   assert.deepEqual(traced[0].context, { post_id: "P42", trace_id: parent.slice(3, 35) });
-  assert.deepEqual(active[0].context, { post_id: "P42", trace_id: span.traceId });
+  assert.deepEqual(active[0].context, { post_id: "P42", trace_id: span.traceId, span_id: span.spanId });
   assert.deepEqual(first[0].context, traced[0].context);
   assert.deepEqual(second[0].context, active[0].context);
-  for (const events of [plain, traced, active, first, second]) assert.equal(events[1].context.trace_id, "");
+  for (const events of [plain, traced, active, first, second]) {
+    assert.deepEqual(events[1].context, { post_id: "P42", trace_id: "" });
+  }
+  for (const events of [first, second]) {
+    assert.deepEqual(events[2].context, { post_id: "P42", span_id: "other" });
+    assert.deepEqual(events[3].context, active[0].context);
+  }
   const copy = mtel.addContext(plain[0], "job", "J1");
   assert.equal(mtel.addContext(copy, "job", "J2").context.job, "J1");
   assert.equal(plain[0].context.job, undefined);

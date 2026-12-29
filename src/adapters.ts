@@ -98,7 +98,7 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
 export type Flush = () => Promise<void>;
 
 type WriteCallback = (error?: Error | null) => void;
-export type Entry = { emitter: Emitter; record: Captured };
+type Entry = { emitter: Emitter; record: Captured };
 
 export class LogStream extends Writable {
   readonly #decoder = new StringDecoder();

@@ -187,7 +187,10 @@ test("a shared span processor flushes each originating emitter across scope chan
   audit.run(() => tracer.startSpan("check").end());
   await provider.forceFlush();
   await output.flush();
-  assert.deepEqual(logs.map((r) => r.eventName).sort(), ["span.ended", "span.started"]);
+  assert.deepEqual(
+    logs.map((r) => r.eventName),
+    ["span"],
+  );
   audit.run(() => {
     span.addEvent("indexed");
     span.end();
@@ -195,10 +198,10 @@ test("a shared span processor flushes each originating emitter across scope chan
   await provider.shutdown();
   await output.flush();
   assert.deepEqual(
-    logs.slice(2).map((r) => r.eventName),
-    ["span.started", "indexed", "span.ended"],
+    logs.slice(1).map((r) => r.eventName),
+    ["span", "indexed"],
   );
-  assert.ok(logs.slice(2).every((r) => r.spanId === span.spanContext().spanId));
+  assert.ok(logs.slice(1).every((r) => r.spanId === span.spanContext().spanId));
   await Promise.all([worker.shutdown(), audit.shutdown()]);
 });
 
@@ -331,6 +334,7 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
       trace.setSpan(ROOT_CONTEXT, span),
       (other) => {
         span.end([1700000001, 1000]);
+        other.updateName("submit");
         other.setAttribute("body.duration_s", 42);
         other.setStatus({ code: SpanStatusCode.ERROR, message: "timeout" });
         other.end([1700000002, 987654321]);
@@ -345,10 +349,10 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
   assert.equal(requests, 2);
   assert.deepEqual(
     records.map((record) => record.name),
-    ["comment.posted", "span.started", "review.started", "span.ended", "span.started", "span.ended", "log"],
+    ["comment.posted", "span", "review.started", "span", "log"],
   );
   assert.equal(records[2].time, "2023-11-14T22:13:20.123456789Z");
-  assert.equal(logs.length, 8);
+  assert.equal(logs.length, 6);
   const events = Object.fromEntries(logs.map((log) => [log.eventName, log]));
   const { traceId, spanId, traceFlags } = span.spanContext();
   function fields(name, group) {
@@ -363,32 +367,24 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
       comment_id: "C9",
     });
   }
-  const boundaries = logs.filter((log) => log.eventName.startsWith("span."));
+  const spans = logs.filter((log) => log.eventName === "span");
   assert.deepEqual(
-    boundaries.map((record) => record.timeUnixNano),
-    ["1700000000000000123", "1700000001000001000", "1700000000200000000", "1700000002987654321"],
+    spans.map((record) => record.timeUnixNano),
+    ["1700000000000000123", "1700000000200000000"],
   );
-  const id = child.spanContext().spanId;
   assert.deepEqual(
-    boundaries.map((log) => log.spanId),
-    [spanId, spanId, id, id],
+    spans.map((log) => log.spanId),
+    [spanId, child.spanContext().spanId],
   );
-  assert.equal(
-    boundaries.every((log) => log.traceId === traceId),
-    true,
-  );
-  const ended = attributes(boundaries[3]);
-  assert.equal(ended["body.duration_s"].doubleValue, 2.787654321);
-  assert.equal(attributes(ended["body.attributes"].kvlistValue)["body.duration_s"].intValue, 42);
-  assert.deepEqual(fields("span.ended", "context"), {
+  assert.ok(spans.every((log) => log.traceId === traceId));
+  const childAttrs = attributes(spans[1]);
+  assert.equal(childAttrs["body.duration_s"].doubleValue, 2.787654321);
+  assert.equal(attributes(childAttrs["body.attributes"].kvlistValue)["body.duration_s"].intValue, 42);
+  assert.equal(records[1].context.comment_id, "C9");
+  assert.deepEqual(fields("span", "context"), {
     comment_id: "C10",
   });
   assert.deepEqual(records[1].body, {
-    span_name: "post",
-    kind: "internal",
-    trace_flags: traceFlags,
-  });
-  assert.deepEqual(records[3].body, {
     span_name: "post",
     kind: "internal",
     trace_flags: traceFlags,
@@ -397,8 +393,8 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
     attributes: {},
     links: [],
   });
-  assert.deepEqual(records[5].body, {
-    span_name: "other",
+  assert.deepEqual(records[3].body, {
+    span_name: "submit",
     kind: "client",
     trace_flags: traceFlags,
     parent_span_id: spanId,
@@ -524,7 +520,7 @@ test("only captured logs export severity and message fields", async (t) => {
   );
   await provider.forceFlush();
   await output.flush();
-  assert.equal(logs.length, pinoLevels.length + winstonLevels.length + 4);
+  assert.equal(logs.length, pinoLevels.length + winstonLevels.length + 3);
   assert.equal(records.length, logs.length);
   for (const [i, log] of logs.entries()) {
     assert.deepEqual(Object.keys(records[i]).sort(), ["body", "context", "name", "source", "time"]);
@@ -558,12 +554,7 @@ test("only captured logs export severity and message fields", async (t) => {
     assert.deepEqual(log.body, { stringValue: "winston " + level });
   }
   const plain = logs.filter((log) => log.body?.stringValue === log.eventName);
-  assert.deepEqual(plain.map((log) => log.eventName).sort(), [
-    "comment.saved",
-    "log",
-    "span.ended",
-    "span.started",
-  ]);
+  assert.deepEqual(plain.map((log) => log.eventName).sort(), ["comment.saved", "log", "span"]);
   const spanEvent = attributes(plain.find((log) => log.eventName === "log"));
   assert.equal(spanEvent.level.stringValue, "error");
   assert.equal(spanEvent.message.stringValue, "winston field");
@@ -981,7 +972,7 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
   assert.deepEqual(scope.scope, { name: "store", version: "1.2.3" });
   assert.deepEqual(
     logs.map((x) => x.eventName),
-    ["span.started", "exception", "response", "span.ended"],
+    ["span", "exception", "response"],
   );
   for (const [i, log] of logs.entries()) {
     assert.equal(log.traceId, span.traceId);
@@ -1004,30 +995,30 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
   assert.deepEqual(event["body.body"], { stringValue: "inside" });
   assert.equal(records[2].body.body, "inside");
   assert.equal(event.dropped_attributes_count.intValue, 1);
-  const last = attributes(logs[3]);
-  assert.equal(last["db.operation.name"].stringValue, "SELECT");
-  assert.equal(last["error.type"].stringValue, "denied");
-  assert.equal(last["code.line.number"].intValue, 12);
-  assert.equal(last.success.boolValue, false);
-  assert.deepEqual(groupFields(last, "source"), {
+  const spanAttrs = attributes(logs[0]);
+  assert.equal(spanAttrs["db.operation.name"].stringValue, "SELECT");
+  assert.equal(spanAttrs["error.type"].stringValue, "denied");
+  assert.equal(spanAttrs["code.line.number"].intValue, 12);
+  assert.equal(spanAttrs.success.boolValue, false);
+  assert.deepEqual(groupFields(spanAttrs, "source"), {
     service: { stringValue: "orders" },
     "service.name": { stringValue: "configured" },
     host: { stringValue: "fallback" },
     "process.pid": { stringValue: "42" },
   });
-  const remaining = groupFields(last, "body");
+  const remaining = groupFields(spanAttrs, "body");
   assert.deepEqual(remaining.attributes.kvlistValue.values, [
     { key: "source", value: { stringValue: "inside" } },
     { key: "context.span_id", value: { stringValue: "span-attribute" } },
   ]);
   assert.equal(remaining.trace_flags, undefined);
   assert.equal(remaining.dropped_attributes_count.intValue, 1);
-  assert.deepEqual(groupFields(last, "context"), {
+  assert.deepEqual(groupFields(spanAttrs, "context"), {
     traceId: { stringValue: "domain" },
     span_id: { stringValue: "custom" },
   });
-  assert.equal(records[3].source.code_location, "C:\\src\\db.ts:12");
-  const body = records[3].body;
+  assert.equal(records[0].source.code_location, "C:\\src\\db.ts:12");
+  const body = records[0].body;
   assert.equal(body.attributes.source, "inside");
   assert.equal(body.trace_state, "tenant=red");
   assert.equal(body.parent_span_id, parent.spanId);
@@ -1076,7 +1067,7 @@ test("a logger keeps the emitting service when it enters another provider's span
   }
 });
 
-test("TraceIdSink keeps the captured span's trace even before activation", async () => {
+test("TraceIdSink preserves the captured span's own trace ID", async () => {
   const records = [];
   const app = mtel.createEmitter({
     source: { service: "comments" },
@@ -1097,14 +1088,10 @@ test("TraceIdSink keeps the captured span's trace even before activation", async
       return span.spanContext().traceId;
     });
   await provider.shutdown();
-  assert.deepEqual(
-    records.map((r) => r.name),
-    ["span.started", "span.ended"],
-  );
-  for (const record of records) {
-    assert.equal(record.context.trace_id, id);
-    assert.notEqual(record.context.trace_id, traceparent.slice(3, 35));
-  }
+  assert.equal(records.length, 1);
+  assert.equal(records[0].name, "span");
+  assert.equal(records[0].context.trace_id, id);
+  assert.notEqual(records[0].context.trace_id, traceparent.slice(3, 35));
 });
 
 test("piped Pino logs survive coalesced lines, partial UTF-8 and changes of scope", async () => {

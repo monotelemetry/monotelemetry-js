@@ -205,7 +205,10 @@ test("a later installation can supply OpenTelemetry to a native emitter", (t) =>
   const span = provider.getTracer("jobs").startSpan("deliver");
   span.addEvent("comment.sent");
   span.end();
-  assert.equal(records.length, 3);
+  assert.deepEqual(
+    records.map((record) => record.name),
+    ["span", "comment.sent"],
+  );
   for (const record of records) {
     assert.equal(record.context.trace_id, span.spanContext().traceId);
     assert.equal(record.context.span_id, span.spanContext().spanId);

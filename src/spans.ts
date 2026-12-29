@@ -175,6 +175,7 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
           body: attributes,
         });
       }
+      const elapsed = (span.endTime[0] - span.startTime[0]) * 1e9 + span.endTime[1] - span.startTime[1];
       const { droppedAttributesCount, droppedEventsCount, droppedLinksCount } = span;
       const attributes = span.attributes as Body;
       capture({
@@ -184,6 +185,7 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
         native: { scope, resource, attributes, droppedAttributesCount },
         body: {
           ...spanBody(span),
+          ...(elapsed >= 0 && Number.isFinite(elapsed) && { duration_s: elapsed / 1e9 }),
           status: ["unset", "ok", "error"][span.status.code],
           ...(span.status.message && { status_message: span.status.message }),
           attributes,

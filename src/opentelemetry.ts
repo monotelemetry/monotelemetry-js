@@ -8,22 +8,22 @@ import { ROOT_CONTEXT, trace, type Context } from "@opentelemetry/api";
 import type { Resource } from "@opentelemetry/resources";
 import { pinoLevels, type NativeLogger, type NativeRecord } from "./adapters.js";
 import { reporting } from "./runtime.js";
-import { TraceIdWrapper } from "./trace-id.js";
-import { currentSpan, suppressDeliveryTracing } from "./trace.js";
+import { ContextWrapper } from "./trace-id.js";
+import { currentSpan, suppressDeliveryTracing, withSpanIds } from "./trace.js";
 import type { Event, Sink, Source, Value } from "./index.js";
 
 export { spanProcessor } from "./spans.js";
 
-/** Fill a missing context.trace_id from the active OpenTelemetry span. */
-export class TraceIdSink extends TraceIdWrapper {
+/** Fill missing context.trace_id and context.span_id unless either conflicts with the active span. */
+export class SpanContextSink extends ContextWrapper {
   /**
-   * Wrap a sink to copy the active span’s trace ID at delivery.
+   * Wrap a sink to copy the active span’s IDs at delivery.
    *
    * @example
    * ```ts
    * import * as mtel from "@monotelemetry/node";
-   * import { TraceIdSink } from "@monotelemetry/node/opentelemetry";
-   * const sink = new TraceIdSink(new mtel.TerminalSink());
+   * import { SpanContextSink } from "@monotelemetry/node/opentelemetry";
+   * const sink = new SpanContextSink(new mtel.TerminalSink());
    * ```
    */
   constructor(sink: Sink) {
@@ -31,8 +31,11 @@ export class TraceIdSink extends TraceIdWrapper {
     suppressDeliveryTracing();
   }
 
-  protected traceId() {
-    return currentSpan()?.traceId;
+  protected enrich(record: Event) {
+    const span = currentSpan();
+    if (!span) return record;
+    const context = withSpanIds(record.context, span);
+    return context === record.context ? record : { ...record, context };
   }
 }
 
@@ -329,6 +332,7 @@ export class OpenTelemetrySink implements Sink {
           key === "body" ||
           key === "context" ||
           key === "body.attributes" ||
+          (!event && key.startsWith("body.") && Object.hasOwn(body, key.slice(5))) ||
           (key.startsWith("source.") && Object.hasOwn(local, key.slice(7))) ||
           (key.startsWith("context.") && Object.hasOwn(record.context, key.slice(8))) ||
           Object.hasOwn(fields, key)

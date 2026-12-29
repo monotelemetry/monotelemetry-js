@@ -74,7 +74,7 @@ test("OTel correlates spans from 1.9 instrumentation and skips database and coll
   const output = collectorSink(t, "http://127.0.0.1:" + collector.address().port);
   const app = mtel.createEmitter({
     source: { service: "comments" },
-    sink: new mtel.MultiSink(output.sink, new otel.TraceIdSink(sink)),
+    sink: new mtel.MultiSink(output.sink, new otel.SpanContextSink(sink)),
   });
   const ids = { traceId: "a".repeat(32), spanId: "b".repeat(16) };
   context.with(trace.setSpanContext(ROOT_CONTEXT, { ...ids, traceFlags: 1 }), () => {
@@ -86,7 +86,7 @@ test("OTel correlates spans from 1.9 instrumentation and skips database and coll
   await output.flush();
   assert.deepEqual(
     rows.map((r) => r.context),
-    [{ trace_id: ids.traceId }, { trace_id: "own" }, {}],
+    [{ trace_id: ids.traceId, span_id: ids.spanId }, { trace_id: "own" }, {}],
   );
   assert.deepEqual(
     records.map((r) => r.traceId),

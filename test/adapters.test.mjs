@@ -14,7 +14,7 @@ import { TracerProvider } from "@opentelemetry/sdk-trace";
 import pino from "pino";
 import winston from "winston";
 import * as mtel from "@monotelemetry/node";
-import { spanProcessor } from "@monotelemetry/node/opentelemetry";
+import { SpanContextSink, spanProcessor } from "@monotelemetry/node/opentelemetry";
 
 async function collector(t) {
   const groups = [];
@@ -47,6 +47,45 @@ function groupFields(attrs, group) {
 function attributes(record) {
   return Object.fromEntries((record.attributes ?? record.values).map(({ key, value }) => [key, value]));
 }
+
+test("SpanContextSink and captured logs only fill compatible IDs", async (t) => {
+  context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  t.after(() => context.disable());
+  const events = [];
+  const app = mtel.createEmitter({
+    source: { service: "jobs" },
+    sink: new SpanContextSink({
+      emit(event) {
+        events.push(event.context);
+      },
+    }),
+  });
+  t.after(() => app.shutdown());
+  const logger = pino({ base: null }, app.logStream());
+  const span = { traceId: "a".repeat(32), spanId: "b".repeat(16), traceFlags: 1 };
+  const pair = { trace_id: span.traceId, span_id: span.spanId };
+  context.with(trace.setSpanContext(ROOT_CONTEXT, span), () => {
+    for (const [fields, expected] of [
+      [{}, pair],
+      [{ trace_id: span.traceId }, pair],
+      [{ span_id: span.spanId }, pair],
+      [pair, pair],
+      [{ trace_id: "other" }, { trace_id: "other" }],
+      [{ span_id: "" }, { span_id: "" }],
+      [
+        { trace_id: "A", span_id: "B" },
+        { trace_id: "A", span_id: "B" },
+      ],
+    ]) {
+      mtel.scope(fields).run(() => {
+        app.event("job.started");
+        logger.info("working");
+        assert.deepEqual(events.splice(0), [expected, expected]);
+        assert.deepEqual(mtel.context(), fields);
+      });
+    }
+  });
+});
 
 test("buffered logs keep the emitter, fields and active span from each write", (t) => {
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
@@ -292,6 +331,7 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
       trace.setSpan(ROOT_CONTEXT, span),
       (other) => {
         span.end([1700000001, 1000]);
+        other.setAttribute("body.duration_s", 42);
         other.setStatus({ code: SpanStatusCode.ERROR, message: "timeout" });
         other.end([1700000002, 987654321]);
         return other;
@@ -337,6 +377,9 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
     boundaries.every((log) => log.traceId === traceId),
     true,
   );
+  const ended = attributes(boundaries[3]);
+  assert.equal(ended["body.duration_s"].doubleValue, 2.787654321);
+  assert.equal(attributes(ended["body.attributes"].kvlistValue)["body.duration_s"].intValue, 42);
   assert.deepEqual(fields("span.ended", "context"), {
     comment_id: "C10",
   });
@@ -349,6 +392,7 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
     span_name: "post",
     kind: "internal",
     trace_flags: traceFlags,
+    duration_s: 1.000000877,
     status: "unset",
     attributes: {},
     links: [],
@@ -358,9 +402,10 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
     kind: "client",
     trace_flags: traceFlags,
     parent_span_id: spanId,
+    duration_s: 2.787654321,
     status: "error",
     status_message: "timeout",
-    attributes: { method: "submit" },
+    attributes: { method: "submit", "body.duration_s": 42 },
     links: [
       {
         trace_id: traceId,
@@ -945,7 +990,6 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
     assert.match(log.observedTimeUnixNano, /^\d{19}$/);
     assert.deepEqual(records[i].context, {
       traceId: "domain",
-      trace_id: span.traceId,
       span_id: "custom",
     });
   }

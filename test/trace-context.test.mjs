@@ -8,7 +8,7 @@ import { context, trace, ROOT_CONTEXT } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { AlwaysOffSampler, TracerProvider } from "@opentelemetry/sdk-trace";
 import * as mtel from "@monotelemetry/node";
-import { spanProcessor } from "@monotelemetry/node/opentelemetry";
+import { SpanContextSink, spanProcessor } from "@monotelemetry/node/opentelemetry";
 
 test("OTLP captures the active OpenTelemetry span at emission and keeps domain IDs independent", async (t) => {
   const manager = new AsyncLocalStorageContextManager().enable();
@@ -94,11 +94,11 @@ test("OTLP captures the active OpenTelemetry span at emission and keeps domain I
   }
 });
 
-test("span processors correlate only their emitters, including unsampled work", async (t) => {
+test("only wrapped sinks correlate unsampled work, independently of span processors", async (t) => {
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   const events = [];
   const sink = { emit: (event) => events.push(event) };
-  const app = mtel.createEmitter({ source: {}, sink });
+  const app = mtel.createEmitter({ source: {}, sink: new SpanContextSink(sink) });
   const other = mtel.createEmitter({ source: {}, sink });
   const processor = spanProcessor(app);
   const provider = new TracerProvider({
@@ -137,7 +137,7 @@ test("span processors correlate only their emitters, including unsampled work", 
       const outer = { ...fields, trace_id: traceId, span_id: spanId };
       assert.deepEqual(
         events.map((event) => event.context),
-        [outer, fields, { ...outer, span_id: child }, { ...fields, trace_id: "explicit" }, outer, fields],
+        [outer, fields, { ...outer, span_id: child }, { ...fields, trace_id: "explicit" }, fields, outer],
       );
     }),
   );

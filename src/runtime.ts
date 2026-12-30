@@ -1,36 +1,31 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Captured, Flush, NativeRecord } from "./adapters.js";
+import type { Flush } from "./adapters.js";
 import type { Fields } from "./context.js";
-import type { EventBody, Sink, Source } from "./index.js";
+import type { Event, EventBody, Sink, Source } from "./index.js";
 
 interface Bindings {
   fields: Fields;
   metadata?: ReadonlyMap<string, string>;
 }
 
-interface Origin {
-  native?: NativeRecord;
-}
-
 export type Emit = (name: string, body?: EventBody) => void;
 
 export interface Emitter {
-  spanProcessors?: number;
   source: Source;
   emit(caller: Emit, name: string, body?: EventBody): void;
-  capture(record: Captured): void;
+  capture(record: Event): void;
   track(pending: Set<Flush>): void;
   flush(): Promise<void>;
   shutdown(): Promise<void>;
 }
 
 interface Runtime {
-  spanProcessors?: number;
   active: AsyncLocalStorage<Bindings>;
   forwarded?: AsyncLocalStorage<unknown>;
-  reporting: AsyncLocalStorage<Origin>;
+  reporting: AsyncLocalStorage<object>;
   local: AsyncLocalStorage<Emitter>;
   defaultEmitter?: Emitter;
+  delivery?: AsyncLocalStorage<<T>(write: () => T) => T>;
   withoutInstrumentation?: <T>(write: () => T) => T;
   children: WeakMap<object, readonly Sink[]>;
   owners?: WeakMap<Sink, number>;
@@ -42,7 +37,7 @@ const host = globalThis as typeof globalThis & { [key]?: Runtime };
 
 export const runtime: Runtime = (host[key] ??= {
   active: new AsyncLocalStorage<Bindings>(),
-  reporting: new AsyncLocalStorage<Origin>(),
+  reporting: new AsyncLocalStorage<object>(),
   local: new AsyncLocalStorage<Emitter>(),
   children: new WeakMap<object, readonly Sink[]>(),
 });
@@ -51,10 +46,11 @@ export const { reporting } = runtime;
 export const forwarded = (runtime.forwarded ??= new AsyncLocalStorage<unknown>());
 export const immediateEncoders = (runtime.immediateEncoders ??= new WeakSet<Sink["emit"]>());
 
+export const delivery = (runtime.delivery ??= new AsyncLocalStorage<<T>(write: () => T) => T>());
+
 export function deliver<T>(write: () => T): T {
-  return reporting.run({}, () =>
-    runtime.withoutInstrumentation ? runtime.withoutInstrumentation(write) : write(),
-  );
+  const run = delivery.getStore() ?? runtime.withoutInstrumentation;
+  return reporting.run({}, () => (run ? run(write) : write()));
 }
 
 export function current() {

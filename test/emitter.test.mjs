@@ -591,7 +591,7 @@ test("terminal keeps repeated field names, hides source and preserves captured l
     lines[0],
     /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z comment\.posted post_id="local" note="a\\nb" post_id="P42"\n$/,
   );
-  assert.match(lines[1], /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z log level=40 msg="late"\n$/);
+  assert.match(lines[1], /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z log level="warn" message="late"\n$/);
 });
 
 test("log diagnostics ignore split records and never print malformed input", async (t) => {

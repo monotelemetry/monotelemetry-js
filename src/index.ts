@@ -5,18 +5,19 @@
 
 import type { Fields } from "./context.js";
 
-export { addContext, context, scope, type Fields } from "./context.js";
-export { createEmitter, event, flush, init, logStream, shutdown, type Options } from "./emitter.js";
-export { propagation } from "./propagation.js";
-export { JSONSink } from "./json.js";
-export { TraceIdSink } from "./trace-id.js";
 export type { SinkOptions } from "./batch.js";
+export { addContext, context, type Fields, scope } from "./context.js";
+export { createEmitter, event, flush, init, logStream, type Options, shutdown } from "./emitter.js";
+export { JSONSink } from "./json.js";
+export { propagation } from "./propagation.js";
 export {
-  MultiSink,
   FilterSink,
-  TerminalSink,
+  MapSink,
+  MultiSink,
   type Sink,
+  TerminalSink,
 } from "./sinks.js";
+export { TraceIdSink } from "./trace-id.js";
 
 /** A value accepted in a body or source, including nested objects and arrays. */
 export type Value = string | number | boolean | null | undefined | readonly Value[] | Body;

@@ -1,14 +1,13 @@
 import { basename, extname } from "node:path";
 import type { Writable } from "node:stream";
 import { types } from "node:util";
-import { LogStream, type Captured, type Flush } from "./adapters.js";
-import { context, scope, type ScopeFields } from "./context.js";
+import { type Flush, LogStream } from "./adapters.js";
+import { context, type ScopeFields, scope } from "./context.js";
 import { warn } from "./diagnostics.js";
 import { caughtValue } from "./errors.js";
 import type { Body, Event, EventBody, Sink, Source, Value } from "./index.js";
-import { current, immediateEncoders, reporting, runtime, type Emit, type Emitter } from "./runtime.js";
+import { current, type Emit, type Emitter, immediateEncoders, reporting, runtime } from "./runtime.js";
 import { attach, checkSink, finish, select, snapshot } from "./sinks.js";
-import { traceContext, withSpanIds } from "./trace.js";
 
 type Data<T> = T extends Value
   ? T
@@ -103,14 +102,13 @@ function emitter<T extends object>(options: Options<T>): Emitter {
       const target = destination(name);
       if (!target || closing) return;
       const fields = context();
-      const span = runtime.spanProcessors || this.spanProcessors ? traceContext() : undefined;
       reporting.run({}, () =>
         write(target, {
           time: new Date().toISOString(),
           name,
           body: eventBody(body),
           source: origin(source, caller),
-          context: span ? withSpanIds(fields, span) : fields,
+          context: fields,
         }),
       );
     } catch (error) {
@@ -121,35 +119,12 @@ function emitter<T extends object>(options: Options<T>): Emitter {
   return {
     source,
     emit,
-    capture({ native, ...record }: Captured) {
+    capture({ time, name, body, source: captured, context }: Event) {
       try {
-        const target = destination(record.name);
+        const target = destination(name);
         if (!target || closing) return;
-        const origin: Record<string, Value> = {
-          component: native.scope.name,
-          ...record.source,
-          ...source,
-        };
-        const file = native.attributes["code.file.path"];
-        const line = native.attributes["code.line.number"];
-        if (
-          typeof file === "string" &&
-          file &&
-          typeof line === "number" &&
-          Number.isSafeInteger(line) &&
-          line > 0 &&
-          !Object.hasOwn(origin, "code_location")
-        ) {
-          origin.code_location = `${file}:${line}`;
-        }
-        reporting.run({ native }, () =>
-          write(target, {
-            time: record.time,
-            name: record.name,
-            body: record.body,
-            source: origin,
-            context: record.context,
-          }),
+        reporting.run({}, () =>
+          write(target, { time, name, body, source: { ...captured, ...source }, context }),
         );
       } catch (error) {
         failed(error);

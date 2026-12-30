@@ -60,12 +60,17 @@ test("only configuring the OpenTelemetry integration suppresses tracing during b
   const app = mtel.createEmitter({ source: {}, sink });
   app.event("before.capture");
   await app.flush();
+  const disconnected = new otel.SpanContextSink(new otel.OpenTelemetrySink({}));
+  assert.equal(typeof disconnected.emit, "function");
+  app.event("unused.sink");
+  await app.flush();
   const processor = otel.spanProcessor(app);
   app.event("during.capture");
   await app.shutdown();
   await processor.shutdown();
   assert.deepEqual(writes, [
     ["before.capture", false],
+    ["unused.sink", false],
     ["during.capture", true],
   ]);
   assert.equal(isTracingSuppressed(context.active()), false);

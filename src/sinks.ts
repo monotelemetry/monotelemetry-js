@@ -110,7 +110,13 @@ export class TerminalSink implements Sink {
       for (const [key, value] of Object.entries(values)) {
         if (value === undefined) continue;
         const label = terminalLabel(key) + "=";
-        parts.push((this.color ? "\x1b[2m" + label + "\x1b[0m" : label) + JSON.stringify(value));
+        let encoded;
+        try {
+          encoded = JSON.stringify(value);
+        } catch (error) {
+          warn("TerminalSink could not encode a field", error);
+        }
+        parts.push((this.color ? "\x1b[2m" + label + "\x1b[0m" : label) + (encoded ?? "null"));
       }
     };
     fields(record.body);
@@ -266,6 +272,51 @@ export class MultiSink extends Router {
           }
         }
         if (pending.length) return Promise.all(pending).then(() => {});
+      },
+    };
+  }
+}
+
+/** Transform a record before the wrapped destination checks its name. */
+export class MapSink extends Wrapper {
+  /**
+   * Apply a transformation once per event and share the destination's lifecycle.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const sink = new mtel.MapSink(new mtel.TerminalSink(), event => ({...event, name:"public"}));
+   * const app = mtel.createEmitter({source:{}, sink});
+   * app.event("internal");
+   * await app.shutdown();
+   * ```
+   */
+  constructor(
+    sink: Sink,
+    private readonly transform: (event: Event) => Event,
+  ) {
+    super(sink);
+  }
+
+  /**
+   * Defer selection until the transformed name is available.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const sink = new mtel.MapSink(new mtel.TerminalSink(), event => event);
+   * sink.enabled("internal");
+   * ```
+   */
+  override enabled(_name: string): boolean {
+    return true;
+  }
+
+  [prepare]() {
+    return {
+      emit: (record: Event) => {
+        const mapped = this.transform(record);
+        return select(this.sink, mapped.name)?.emit(mapped);
       },
     };
   }

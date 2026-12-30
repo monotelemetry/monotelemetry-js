@@ -4,13 +4,14 @@
  */
 
 import { isDeepStrictEqual } from "node:util";
-import { ROOT_CONTEXT, trace, type Context } from "@opentelemetry/api";
+import { type Context, ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import type { Resource } from "@opentelemetry/resources";
-import { pinoLevels, type NativeLogger, type NativeRecord } from "./adapters.js";
-import { reporting } from "./runtime.js";
+import { levelNames } from "./adapters.js";
+import type { Body, Event, Sink, Source, Value } from "./index.js";
+import { delivery } from "./runtime.js";
+import { prepare } from "./sinks.js";
+import { traceContext, tracingSuppressed, withoutTracing, withSpanIds } from "./trace.js";
 import { ContextWrapper } from "./trace-id.js";
-import { currentSpan, suppressDeliveryTracing, withSpanIds } from "./trace.js";
-import type { Event, Sink, Source, Value } from "./index.js";
 
 export { spanProcessor } from "./spans.js";
 
@@ -28,11 +29,17 @@ export class SpanContextSink extends ContextWrapper {
    */
   constructor(sink: Sink) {
     super(sink);
-    suppressDeliveryTracing();
+  }
+
+  override [prepare](name: string) {
+    const target = super[prepare](name);
+    if (!target) return;
+    return { emit: (record: Event) => delivery.run(withoutTracing, () => target.emit(record)) };
   }
 
   protected enrich(record: Event) {
-    const span = currentSpan();
+    if (spanSummary(record) || typeof record.source.trace_flags === "number") return record;
+    const span = traceContext();
     if (!span) return record;
     const context = withSpanIds(record.context, span);
     return context === record.context ? record : { ...record, context };
@@ -73,7 +80,7 @@ const resourceNames = new Map([
   ["containerName", "container.name"],
 ]);
 
-const pinoCustomSeverities = [2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15, 16, 18, 19, 20, 22, 23, 24];
+const customSeverities = [2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15, 16, 18, 19, 20, 22, 23, 24];
 
 const severities = new Map([
   ["trace", 1],
@@ -82,9 +89,6 @@ const severities = new Map([
   ["warn", 13],
   ["error", 17],
   ["fatal", 21],
-]);
-
-const winstonLevels = new Map([
   ["silly", 1],
   ["input", 2],
   ["prompt", 4],
@@ -99,27 +103,22 @@ const winstonLevels = new Map([
   ["emerg", 23],
 ]);
 
-function logFields(body: Record<string, Value>, logger: NativeLogger, nativeLevel?: string) {
-  const level = nativeLevel ?? body.level;
-  const key = logger === "pino" ? "msg" : "message";
-  const message = body[key];
-  let severityText = typeof level === "string" ? level : undefined;
-  if (logger === "pino" && typeof level === "number") severityText = pinoLevels.get(level);
-  const label = severityText?.toLowerCase();
-  let severityNumber = label ? severities.get(label) : undefined;
-  if (logger === "winston" && label) {
-    severityNumber ??= winstonLevels.get(label);
-  } else if (logger === "pino" && typeof level === "number" && !severityText) {
-    const count = pinoCustomSeverities.length;
+function logFields(body: Record<string, Value>) {
+  const { level, message } = body;
+  const severityText =
+    typeof level === "string" ? level : typeof level === "number" ? levelNames.get(level) : undefined;
+  let severityNumber = severityText ? severities.get(severityText.toLowerCase()) : undefined;
+  if (typeof level === "number" && !severityText) {
+    const count = customSeverities.length;
     const index = Math.floor(((level - 10) / 60) * count);
-    severityNumber = pinoCustomSeverities[Math.max(0, Math.min(index, count - 1))];
+    severityNumber = customSeverities[Math.max(0, Math.min(index, count - 1))];
   }
-  if (body.level === level && (severityNumber !== undefined || severityText !== undefined)) delete body.level;
-  if (message != null) delete body[key];
+  if (severityNumber !== undefined) delete body.level;
+  if (typeof message === "string") delete body.message;
   return {
-    severityText,
+    severityText: severityNumber === undefined ? undefined : severityText,
     severityNumber,
-    body: message,
+    body: typeof message === "string" ? message : undefined,
   };
 }
 
@@ -133,8 +132,20 @@ function resourceValue(name: string, value: unknown) {
   return value;
 }
 
-function resourceAttributes(source: Source, detected?: NativeRecord["resource"]) {
-  const fields = { ...detected?.attributes };
+function spanSummary(record: Event) {
+  return (
+    record.name === "span" &&
+    typeof record.body.span_name === "string" &&
+    typeof record.body.kind === "string"
+  );
+}
+
+function object(value: Value): value is Body {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function resourceAttributes(source: Source, detected?: Body) {
+  const fields: Record<string, unknown> = { ...detected };
   for (const [key, name] of resourceNames) {
     const value =
       resourceValue(name, fields[name]) ??
@@ -166,9 +177,7 @@ export class OpenTelemetrySink implements Sink {
    * await provider.shutdown();
    * ```
    */
-  constructor(private readonly provider: LoggerProvider) {
-    suppressDeliveryTracing();
-  }
+  constructor(private readonly provider: LoggerProvider) {}
 
   /**
    * Build resources from source fields and delegate delivery to the supplied processor.
@@ -192,7 +201,6 @@ export class OpenTelemetrySink implements Sink {
       require("@opentelemetry/resources") as typeof import("@opentelemetry/resources");
     const { LoggerProvider: SdkLoggerProvider } =
       require("@opentelemetry/sdk-logs") as typeof import("@opentelemetry/sdk-logs");
-    suppressDeliveryTracing();
     let last: OpenTelemetrySink | undefined;
     const flush = () => processor.forceFlush();
     return {
@@ -245,14 +253,19 @@ export class OpenTelemetrySink implements Sink {
        * ```
        */
       emit(record: Event) {
-        const detected = reporting.getStore()?.native?.resource;
+        const captured = spanSummary(record) || typeof record.source.trace_flags === "number";
+        const detected = captured && object(record.source.resource) ? record.source.resource : undefined;
+        const schemaUrl =
+          captured && typeof record.source.resource_schema_url === "string"
+            ? record.source.resource_schema_url
+            : undefined;
         const attributes = resourceAttributes(record.source, detected);
         if (
           !last?.resource ||
-          last.resource.schemaUrl !== detected?.schemaUrl ||
+          last.resource.schemaUrl !== schemaUrl ||
           !isDeepStrictEqual(last.resource.attributes, attributes)
         ) {
-          const resource = resourceFromAttributes(attributes, { schemaUrl: detected?.schemaUrl });
+          const resource = resourceFromAttributes(attributes, { schemaUrl: schemaUrl });
           const provider = new SdkLoggerProvider({ resource, processors: [processor] });
           last = new OpenTelemetrySink(provider);
           last.resource = resource;
@@ -280,13 +293,40 @@ export class OpenTelemetrySink implements Sink {
    * ```
    */
   emit(record: Event) {
-    const native = reporting.getStore()?.native;
-    const span = currentSpan();
-    const scope = native?.scope;
-    const logger = this.provider.getLogger(scope?.name ?? "monotelemetry", scope?.version, scope);
-    const ctx = span ? trace.setSpanContext(ROOT_CONTEXT, span) : ROOT_CONTEXT;
+    if (tracingSuppressed()) return;
+    const summary = spanSummary(record);
+    const event = !summary && typeof record.source.trace_flags === "number";
+    const captured = summary || event;
     const local = { ...record.source };
+    const flags = summary ? record.body.trace_flags : local.trace_flags;
+    const { trace_id: traceId, span_id: spanId } = record.context;
+    const span = !captured
+      ? traceContext()
+      : typeof flags === "number" && traceId && spanId
+        ? traceContext({ traceId, spanId, traceFlags: flags })
+        : undefined;
+    if (event && span) delete local.trace_flags;
+    const component = local.component;
+    const useComponent =
+      captured || Object.hasOwn(record.body, "level") || Object.hasOwn(record.body, "message");
+    const scopeName = useComponent && typeof component === "string" && component ? component : undefined;
+    const scope =
+      captured && scopeName
+        ? {
+            name: scopeName,
+            version: typeof local.scope_version === "string" ? local.scope_version : undefined,
+            schemaUrl: typeof local.scope_schema_url === "string" ? local.scope_schema_url : undefined,
+            attributes: object(local.scope_attributes) ? local.scope_attributes : undefined,
+          }
+        : undefined;
+    if (scope?.version !== undefined) delete local.scope_version;
+    if (scope?.schemaUrl !== undefined) delete local.scope_schema_url;
+    if (scope?.attributes) delete local.scope_attributes;
+    const logger = this.provider.getLogger(scopeName ?? "monotelemetry", scope?.version, scope);
+    const ctx = span ? trace.setSpanContext(ROOT_CONTEXT, span) : ROOT_CONTEXT;
     if (this.resource) {
+      if (captured && object(local.resource)) delete local.resource;
+      if (captured && typeof local.resource_schema_url === "string") delete local.resource_schema_url;
       for (const [key, name] of resourceNames) {
         const value = this.resource.attributes[name];
         if (value === undefined) continue;
@@ -298,33 +338,30 @@ export class OpenTelemetrySink implements Sink {
     const context = { ...record.context };
     if (span && context.trace_id === span.traceId) delete context.trace_id;
     if (span && context.span_id === span.spanId) delete context.span_id;
-    if (scope?.name && local.component === scope.name) delete local.component;
+    if (scopeName && local.component === scopeName) delete local.component;
     const fields: Record<string, Value> = Object.create(null);
-    const log = native?.logger ? logFields(body, native.logger, native.level) : undefined;
-    if (native?.exception) {
-      const key = typeof native.exception === "string" ? native.exception : undefined;
-      const error = key ? body[key] : native.exception;
+    const log = logFields(body);
+    const key = local.error_field;
+    const error = (key === "error" || key === "err") && Object.hasOwn(body, key) ? body[key] : undefined;
+    if (key === "error" || key === "err") delete local.error_field;
+    if (typeof key === "string" && error && typeof error === "object" && !Array.isArray(error)) {
       const { name, message, stack, ...rest } = error as Record<string, Value>;
-      if (native.logger === "pino" && typeof rest.type === "string") {
-        fields["exception.type"] = rest.type;
-        delete rest.type;
-        rest.name = name;
-      } else {
-        fields["exception.type"] = name;
-      }
-      fields["exception.message"] = message;
+      if (typeof name === "string") fields["exception.type"] = name;
+      else if (name !== undefined) rest.name = name;
+      if (typeof message === "string") fields["exception.message"] = message;
+      else if (message !== undefined) rest.message = message;
       if (typeof stack === "string") fields["exception.stacktrace"] = stack;
       else if (stack !== undefined) rest.stack = stack;
-      if (key) {
-        if (Object.keys(rest).length) body[key] = rest;
-        else delete body[key];
-      }
+      if (Object.keys(rest).length) body[key] = rest;
+      else delete body[key];
     }
-    if (native && !native.logger) {
-      if (native.event && native.droppedAttributesCount)
-        fields.dropped_attributes_count = native.droppedAttributesCount;
-      const event = native.event;
-      const attributes = event ? body : { ...native.attributes };
+    const nested = body.attributes;
+    if (event || (summary && nested && typeof nested === "object" && !Array.isArray(nested))) {
+      if (event && typeof local.dropped_attributes_count === "number") {
+        fields.dropped_attributes_count = local.dropped_attributes_count;
+        delete local.dropped_attributes_count;
+      }
+      const attributes = event ? body : { ...(nested as Body) };
       for (const [key, value] of Object.entries(attributes)) {
         if (
           !key ||
@@ -364,14 +401,15 @@ export class OpenTelemetrySink implements Sink {
     for (const [key, value] of Object.entries(local)) fields["source." + key] = value;
     for (const [key, value] of Object.entries(context)) fields["context." + key] = value;
     const ms = Date.parse(record.time);
-    const ns = (ms % 1000) * 1_000_000 + Number(record.time.slice(23, -1));
+    const fraction = /\.(\d+)/.exec(record.time)?.[1] ?? "";
+    const ns = Number(fraction.slice(0, 9).padEnd(9, "0"));
     logger.emit({
       eventName: record.name,
       timestamp: [Math.floor(ms / 1000), ns],
       context: ctx,
       attributes: fields,
       ...log,
-      body: log?.body ?? record.name,
+      body: log.body ?? record.name,
     });
   }
 }

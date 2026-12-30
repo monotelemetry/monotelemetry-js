@@ -1,10 +1,10 @@
 import type { SpanContext } from "@opentelemetry/api";
-import type { Captured, Flush, NativeRecord } from "./adapters.js";
+import type { Flush } from "./adapters.js";
 import { context, type Fields } from "./context.js";
 import type { createEmitter } from "./emitter.js";
-import { current, runtime, type Emitter } from "./runtime.js";
 import type { Body } from "./index.js";
-import { correlate, suppressed, suppressDeliveryTracing, traceContext } from "./trace.js";
+import { current, type Emitter } from "./runtime.js";
+import { suppressDeliveryTracing, suppressed, traceContext, withSpanIds } from "./trace.js";
 
 type Time = readonly [number, number];
 type Attributes = Record<string, unknown>;
@@ -17,8 +17,8 @@ export interface RecordedSpan {
   spanContext(): SpanContext;
   parentSpanContext?: SpanContext;
   parentSpanId?: string;
-  instrumentationScope: NativeRecord["scope"];
-  resource?: NativeRecord["resource"];
+  instrumentationScope: { name: string; version?: string; schemaUrl?: string; attributes?: Attributes };
+  resource?: { attributes: Attributes; schemaUrl?: string | undefined };
   attributes: Attributes;
   status: { code: number; message?: string };
   droppedAttributesCount?: number;
@@ -80,8 +80,6 @@ function spanBody(span: RecordedSpan) {
 export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
   suppressDeliveryTracing();
   const bound = app?.run(current);
-  const owner = bound ?? runtime;
-  owner.spanProcessors = (owner.spanProcessors ?? 0) + 1;
   let closed = false;
   const scopes = new WeakMap<RecordedSpan, { emitter: Emitter; context: Fields; span?: SpanContext }>();
   const pending = new Set<Flush>();
@@ -147,17 +145,38 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
       scopes.delete(span);
       const { emitter } = saved;
       emitter.track(pending);
-      const capture = (entry: Captured) => emitter.capture(correlate(entry, saved.span));
       const scope = span.instrumentationScope;
-      const resource = span.resource;
+      const fields = saved.span ? withSpanIds(saved.context, saved.span) : saved.context;
+      const source = (attributes: Body, dropped?: number) => {
+        const file = attributes["code.file.path"];
+        const line = attributes["code.line.number"];
+        const located =
+          typeof file === "string" &&
+          file &&
+          typeof line === "number" &&
+          Number.isSafeInteger(line) &&
+          line > 0;
+        return {
+          component: scope.name,
+          ...(scope.version && { scope_version: scope.version }),
+          ...(scope.schemaUrl && { scope_schema_url: scope.schemaUrl }),
+          ...(scope.attributes &&
+            Object.keys(scope.attributes).length && { scope_attributes: scope.attributes as Body }),
+          ...(span.resource?.schemaUrl && { resource_schema_url: span.resource.schemaUrl }),
+          ...(span.resource &&
+            Object.keys(span.resource.attributes).length && { resource: span.resource.attributes as Body }),
+          ...(dropped && { dropped_attributes_count: dropped }),
+          ...(located && { code_location: `${file}:${line}` }),
+        };
+      };
       const elapsed = (span.endTime[0] - span.startTime[0]) * 1e9 + span.endTime[1] - span.startTime[1];
       const { droppedAttributesCount, droppedEventsCount, droppedLinksCount } = span;
       const attributes = span.attributes as Body;
-      capture({
-        context: saved.context,
+      emitter.capture({
+        context: fields,
         name: "span",
         time: timestamp(span.startTime),
-        native: { scope, resource, attributes, droppedAttributesCount },
+        source: source(attributes),
         body: {
           ...spanBody(span),
           ...(elapsed >= 0 && Number.isFinite(elapsed) && { duration_s: elapsed / 1e9 }),
@@ -178,16 +197,13 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
       });
       for (const event of span.events) {
         const attributes = (event.attributes ?? {}) as Body;
-        capture({
-          context: saved.context,
+        emitter.capture({
+          context: fields,
           name: event.name,
           time: timestamp(event.time),
-          native: {
-            scope,
-            resource,
-            attributes,
-            event: true,
-            droppedAttributesCount: event.droppedAttributesCount,
+          source: {
+            ...source(attributes, event.droppedAttributesCount),
+            trace_flags: span.spanContext().traceFlags,
           },
           body: attributes,
         });
@@ -222,7 +238,6 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
     shutdown() {
       if (!closed) {
         closed = true;
-        if (owner.spanProcessors) owner.spanProcessors--;
       }
       return flush();
     },

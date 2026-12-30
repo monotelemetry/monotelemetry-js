@@ -69,16 +69,16 @@ To store events, [install the driver and create the table](https://monotelemetry
 
 Call `await mtel.shutdown()` after active tasks finish and before closing database clients. Use `await mtel.flush()` when more events will follow. Delivery failures go to standard error.
 
-Use `mtel.createEmitter` for an independent emitter. `app.run(work)` selects it for a callback and keeps the existing IDs. See [custom emitters and routing](https://monotelemetry.io/docs/sdk/nodejs#local-emitter) for filtering and sending events to multiple destinations.
+Use `mtel.createEmitter` for an independent emitter. `app.run(work)` selects it for a callback and keeps the existing IDs. See [custom emitters and routing](https://monotelemetry.io/docs/sdk/nodejs#custom-emitters-and-routing) for filtering and sending events to multiple destinations.
 
 ## Integrations
 
 Enable propagation only on [trusted routes and clients](https://monotelemetry.io/docs/context-propagation#trust-boundaries). The adapters carry shared IDs in W3C Baggage and forward incoming Trace Context.
 
-- [HTTP and gRPC](https://monotelemetry.io/docs/sdk/nodejs#context-propagation) — Express, fetch and gRPC.
+- [HTTP and gRPC](https://monotelemetry.io/docs/sdk/nodejs#http-and-grpc-propagation) — Express, fetch and gRPC.
 - [Database sinks](https://monotelemetry.io/docs/sdk/nodejs#database-sinks) — BigQuery, ClickHouse, DuckDB, PostgreSQL, ScopeDB and Snowflake.
-- [Log and span capture](https://monotelemetry.io/docs/sdk/nodejs#capture) — Pino, Winston and OpenTelemetry spans.
-- [OpenTelemetry export](https://monotelemetry.io/docs/sdk/nodejs#export-events) — use an existing logger provider or configure an OTLP exporter.
+- [Log and span capture](https://monotelemetry.io/docs/sdk/nodejs#log-and-span-capture) — Pino, Winston and OpenTelemetry spans.
+- [OpenTelemetry export](https://monotelemetry.io/docs/sdk/nodejs#opentelemetry-export) — use an existing logger provider or configure an OTLP exporter.
 
 ## Look up an API
 

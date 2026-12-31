@@ -373,7 +373,7 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
   const spans = logs.filter((log) => log.eventName === "span");
   assert.deepEqual(
     spans.map((record) => record.timeUnixNano),
-    ["1700000000000000123", "1700000000200000000"],
+    ["1700000001000001000", "1700000002987654321"],
   );
   assert.deepEqual(
     spans.map((log) => log.spanId),

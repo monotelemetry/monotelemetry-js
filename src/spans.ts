@@ -125,7 +125,7 @@ export function spanProcessor(app?: Emitter) {
       scopes.set(span, { emitter, context: context(), span: traceContext(span.spanContext()) });
     },
     /**
-     * Emit a completed span at its start time and each span event at its own time.
+     * Emit a completed span at its end time and each span event at its own time.
      *
      * @example
      * ```ts
@@ -179,7 +179,7 @@ export function spanProcessor(app?: Emitter) {
       capture({
         context: fields,
         name: "span",
-        time: timestamp(span.startTime),
+        time: timestamp(span.endTime),
         source: source(attributes),
         body: {
           ...spanBody(span),

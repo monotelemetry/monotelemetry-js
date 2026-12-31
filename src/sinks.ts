@@ -165,8 +165,10 @@ abstract class Router implements Sink {
    *   time: new Date().toISOString(), name: "file.uploaded",
    *   body: { size_bytes: 4096 }, source: { service: "uploads" }, context: { file_id: "F42" },
    * };
-   * const selected = mtel.FilterSink.byName(new mtel.TerminalSink(), name => name.startsWith("file."));
-   * await selected.emit(record);
+   * async function forward(sink: mtel.Sink) {
+   *   if (sink.enabled?.(record.name) !== false) await sink.emit(record);
+   * }
+   * await forward(new mtel.TerminalSink());
    * ```
    */
   emit(record: Event): void | Promise<void> {

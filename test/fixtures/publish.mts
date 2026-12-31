@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { AsyncLocalStorage } from "node:async_hooks";
 import * as mtel from "@monotelemetry/node";
 
 interface Deployment {
@@ -20,10 +19,11 @@ const worker = mtel.createEmitter({
   },
 });
 const queue: Array<() => Promise<void>> = [];
-const drain = AsyncLocalStorage.bind(async () => {
+const background: mtel.Scope = mtel.scope();
+async function drain() {
   for (const job of queue) await job();
   worker.event("worker.idle");
-});
+}
 
 async function send(id: string) {
   try {
@@ -50,7 +50,7 @@ for (const ids of requests) {
   queue.push(() => request.run(() => send(ids.request_id)));
 }
 function drainFrom(trigger: { request_id: string } | { batch_id: string }) {
-  return mtel.scope(trigger).run(drain);
+  return mtel.scope(trigger).run(() => background.run(drain));
 }
 await drainFrom({ batch_id: "Q1" });
 await worker.shutdown();

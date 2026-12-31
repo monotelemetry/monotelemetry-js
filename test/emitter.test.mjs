@@ -134,30 +134,41 @@ test("emitter scopes save the current IDs and route later work to the chosen emi
   ]);
 });
 
-test("a field scope saves IDs while a runtime snapshot also saves the local emitter", (t) => {
+test("queued scopes restore only MonoTelemetry state and keep the worker isolated", async (t) => {
   const records = [];
+  const request = new AsyncLocalStorage();
   const sink = {
     emit(row) {
-      records.push([row.source.service, row.context]);
+      records.push([row.source.service, row.context, request.getStore()]);
     },
   };
   const uploader = mtel.createEmitter({ source: { service: "uploads" }, sink });
   const indexer = mtel.createEmitter({ source: { service: "indexer" }, sink });
   t.after(() => uploader.shutdown());
   t.after(() => indexer.shutdown());
-
-  const [file, saved] = uploader
-    .scope({ project_id: "P7" })
-    .run(() => [mtel.scope({ file_id: "F42" }), AsyncLocalStorage.snapshot()]);
-  indexer.scope({ project_id: "P8" }).run(() => {
-    file.run(() => mtel.event("file.opened"));
-    saved(() => mtel.event("file.uploaded"));
-    mtel.event("resumed");
-  });
+  const background = mtel.scope();
+  const [file, saved] = request.run("request", () =>
+    uploader.scope({ project_id: "P7" }).run(() => [mtel.scope({ file_id: "F42" }), mtel.scope()]),
+  );
+  await request.run("worker", () =>
+    indexer.scope({ project_id: "P8" }).run(async () => {
+      await assert.rejects(
+        file.run(async () => {
+          await setImmediate();
+          mtel.event("file.opened");
+          throw new Error("stop");
+        }),
+        /stop/,
+      );
+      saved.run(() => mtel.event("file.uploaded"));
+      background.run(() => mtel.event("idle"));
+      mtel.event("resumed");
+    }),
+  );
   assert.deepEqual(records, [
-    ["indexer", { project_id: "P7", file_id: "F42" }],
-    ["uploads", { project_id: "P7" }],
-    ["indexer", { project_id: "P8" }],
+    ["uploads", { project_id: "P7", file_id: "F42" }, "worker"],
+    ["uploads", { project_id: "P7" }, "worker"],
+    ["indexer", { project_id: "P8" }, "worker"],
   ]);
 });
 
@@ -215,8 +226,8 @@ test("log streams use the active emitter and spans keep the one captured at star
   const provider = new TracerProvider({ spanProcessors: [spanProcessor()] });
   t.after(() => provider.shutdown());
   const file = mtel.scope({ file_id: "F42" });
-  const span = worker.run(() =>
-    file.run(() => {
+  const span = file.run(() =>
+    worker.run(() => {
       stream.write('{"msg":"hello"}');
       logStream(audit).write('{"msg":"explicit"}');
       return provider.getTracer("files").startSpan("index");

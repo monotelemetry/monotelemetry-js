@@ -28,7 +28,7 @@ interface Runtime {
   active: AsyncLocalStorage<Bindings>;
   forwarded?: AsyncLocalStorage<Remote | undefined>;
   reporting: AsyncLocalStorage<{ run?: Delivery }>;
-  local: AsyncLocalStorage<Emitter>;
+  local: AsyncLocalStorage<Emitter | undefined>;
   defaultEmitter?: Emitter;
   delivery?: AsyncLocalStorage<Delivery>;
   children: WeakMap<object, readonly Sink[]>;
@@ -42,7 +42,7 @@ const host = globalThis as typeof globalThis & { [key]?: Runtime };
 export const runtime: Runtime = (host[key] ??= {
   active: new AsyncLocalStorage<Bindings>(),
   reporting: new AsyncLocalStorage<{ run?: Delivery }>(),
-  local: new AsyncLocalStorage<Emitter>(),
+  local: new AsyncLocalStorage<Emitter | undefined>(),
   children: new WeakMap<object, readonly Sink[]>(),
 });
 

@@ -5,7 +5,7 @@
 
 import type { Fields } from "./context.js";
 
-export { context, type Fields, scope } from "./context.js";
+export { context, type Fields, type Scope, scope } from "./context.js";
 export { createEmitter, type Emitter, event, flush, init, type Options, shutdown } from "./emitter.js";
 export { JSONSink } from "./json.js";
 export {

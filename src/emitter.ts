@@ -1,7 +1,7 @@
 import { basename, extname } from "node:path";
 import { types } from "node:util";
 import type { Flush } from "./adapters.js";
-import { context, type ScopeFields, scope } from "./context.js";
+import { context, type Scope, type ScopeFields, scope } from "./context.js";
 import { warn } from "./diagnostics.js";
 import { caughtValue } from "./errors.js";
 import type { Body, Event, EventBody, Sink, Source, Value } from "./index.js";
@@ -23,6 +23,7 @@ type Data<T> = T extends Value
       ? { [K in keyof T]: Data<T[K]> }
       : never;
 
+/** @inline */
 type Input<T, Extra = never> = T extends readonly unknown[] | ((...args: never[]) => unknown)
   ? never
   : {
@@ -195,7 +196,7 @@ export interface Emitter {
    * await app.shutdown();
    * ```
    */
-  scope<F extends object | undefined>(...fields: [] | [ScopeFields<F>]): ReturnType<typeof scope>;
+  scope<F extends object>(...fields: [] | [ScopeFields<F>]): Scope;
   /**
    * Wait for this emitter’s pending writes and keep it open.
    *
@@ -239,13 +240,8 @@ function handle(app: Output): Emitter {
     run<T>(work: () => T): T {
       return runtime.local.run(app, work);
     },
-    scope<F extends object | undefined>(...[fields]: [] | [ScopeFields<F>]) {
-      const saved = scope(fields === undefined ? {} : fields);
-      return {
-        run<R>(work: () => R): R {
-          return runtime.local.run(app, saved.run<R>, work);
-        },
-      };
+    scope<F extends object>(...fields: [] | [ScopeFields<F>]) {
+      return runtime.local.run(app, () => scope(...fields));
     },
     flush: app.flush,
     shutdown: app.shutdown,

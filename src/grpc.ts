@@ -66,7 +66,7 @@ export function serverInterceptor(): ServerInterceptor {
   if (arguments.length) throw new TypeError("The interceptor takes no options");
   class IncomingCall extends ServerInterceptingCall {
     override start(listener: Parameters<ServerInterceptingCall["start"]>[0]) {
-      let incoming = scope({});
+      let incoming = scope();
       super.start({
         onReceiveMetadata(metadata) {
           incoming = receive({

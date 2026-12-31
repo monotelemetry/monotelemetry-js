@@ -6,9 +6,12 @@ import type { Body, Event } from "./index.js";
 import { current, delivery, type Emitter as Output } from "./runtime.js";
 import { suppressed, traceContext, withoutTracing, withSpanIds } from "./trace.js";
 
+/** @inline */
 type Time = readonly [number, number];
+/** @inline */
 type Attributes = Record<string, unknown>;
 
+/** @inline */
 export interface RecordedSpan {
   name: string;
   kind: number;

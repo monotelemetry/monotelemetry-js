@@ -3,7 +3,11 @@ import { warn } from "./diagnostics.js";
 import type { Body, Event, Source } from "./index.js";
 import { immediateEncoders, runtime } from "./runtime.js";
 
-/** A destination for records. Return a promise when the emitter should track asynchronous delivery. */
+/**
+ * A destination for records. Return a promise when the emitter should track asynchronous delivery.
+ * Use MapSink and FilterSink to change what an existing destination receives. The emitter
+ * can drain sinks inside built-in wrappers. A custom sink manages its own buffers.
+ */
 export interface Sink {
   /**
    * Optionally reject names before a record is built.
@@ -46,7 +50,8 @@ export interface Sink {
    */
   flush?(): void | Promise<void>;
   /**
-   * Drain the destination and release resources after its final emitter closes.
+   * Drain pending writes and release resources owned by this sink when its last emitter shuts down.
+   * Leave caller-provided clients and streams open.
    *
    * @example
    * ```ts

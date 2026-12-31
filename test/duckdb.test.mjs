@@ -275,3 +275,33 @@ test("closing a local emitter keeps a shared DuckDB sink open for the process", 
     ["file.uploaded"],
   ]);
 });
+
+test("a filtered DuckDB writer drains after the direct emitter shuts down", async (t) => {
+  const connection = await connect(t);
+  await query(connection, schema);
+  const sink = new DuckDBSink(connection);
+  const app = mtel.createEmitter({ source: { service: "uploads" }, sink });
+  const worker = mtel.createEmitter({
+    source: { service: "indexer" },
+    sink: new mtel.MapSink(
+      mtel.FilterSink.byName(sink, (name) => name === "file.indexed"),
+      (event) => ({ ...event, name: event.body.alias }),
+    ),
+  });
+  worker.event("internal", { alias: "file.indexed" });
+  await worker.flush();
+  assert.deepEqual(await query(connection, "SELECT name FROM events"), [["file.indexed"]]);
+  app.event("file.uploaded");
+  await app.shutdown();
+  assert.deepEqual(await query(connection, "SELECT count(*) FROM events"), [[2n]]);
+  worker.event("internal", { alias: "file.indexed" });
+  await worker.shutdown();
+  assert.deepEqual(await query(connection, "SELECT name FROM events ORDER BY name"), [
+    ["file.indexed"],
+    ["file.indexed"],
+    ["file.uploaded"],
+  ]);
+  const stderr = captureDiagnostics(t);
+  sink.emit({ time: new Date().toISOString(), name: "closed", body: {}, source: {}, context: {} });
+  assert.match(stderr(), /sink is closed/);
+});

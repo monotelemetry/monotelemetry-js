@@ -328,11 +328,9 @@ test("a delayed field scope restores incoming headers independently of the activ
   for (const events of [plain, traced, active, first, second]) {
     assert.deepEqual(events[1].context, { post_id: "P42", trace_id: "" });
   }
+  assert.deepEqual(traced[3].context, { post_id: "P42", span_id: span.spanId });
   for (const events of [first, second]) {
     assert.deepEqual(events[2].context, { post_id: "P42", span_id: "other" });
     assert.deepEqual(events[3].context, active[0].context);
   }
-  const copy = mtel.addContext(plain[0], "job", "J1");
-  assert.equal(mtel.addContext(copy, "job", "J2").context.job, "J1");
-  assert.equal(plain[0].context.job, undefined);
 });

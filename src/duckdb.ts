@@ -5,6 +5,7 @@
 
 import type { DuckDBConnection } from "@duckdb/node-api";
 import { BatchSink, jsonArray, tableName, type SinkOptions } from "./batch.js";
+import { warn } from "./diagnostics.js";
 
 /** Batch event records for an existing DuckDB table. */
 export class DuckDBSink extends BatchSink {
@@ -34,8 +35,17 @@ export class DuckDBSink extends BatchSink {
              value -> 'body', value -> 'source', value -> 'context'
       FROM json_each(?)`;
     super(async (rows) => {
-      const result = await connection.run(sql, [jsonArray(rows)]);
-      result.closeSync();
+      try {
+        const result = await connection.run(sql, [jsonArray(rows)]);
+        result.closeSync();
+      } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        const message = error.message;
+        if (!message.startsWith("Catalog Error: Table with name ") || !message.includes("does not exist")) {
+          throw error;
+        }
+        warn("DuckDBSink batch write failed (table does not exist)", undefined, rows.length);
+      }
     }, options);
   }
 }

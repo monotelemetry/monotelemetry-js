@@ -80,8 +80,6 @@ const resourceNames = new Map([
   ["containerName", "container.name"],
 ]);
 
-const customSeverities = [2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15, 16, 18, 19, 20, 22, 23, 24];
-
 const severities = new Map([
   ["trace", 1],
   ["debug", 5],
@@ -107,12 +105,7 @@ function logFields(body: Record<string, Value>) {
   const { level, message } = body;
   const severityText =
     typeof level === "string" ? level : typeof level === "number" ? levelNames.get(level) : undefined;
-  let severityNumber = severityText ? severities.get(severityText.toLowerCase()) : undefined;
-  if (typeof level === "number" && !severityText) {
-    const count = customSeverities.length;
-    const index = Math.floor(((level - 10) / 60) * count);
-    severityNumber = customSeverities[Math.max(0, Math.min(index, count - 1))];
-  }
+  const severityNumber = severityText ? severities.get(severityText.toLowerCase()) : undefined;
   if (severityNumber !== undefined) delete body.level;
   if (typeof message === "string") delete body.message;
   return {

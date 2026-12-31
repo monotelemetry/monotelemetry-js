@@ -173,3 +173,38 @@ test("ScopeDB reports missing tables without exposing credentials or modifying t
     ["POST", path, "second"],
   ]);
 });
+
+test("shared ScopeDB writes isolate tracing without doubling queue capacity", async (t) => {
+  const stderr = captureDiagnostics(t);
+  context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  t.after(() => context.disable());
+  const writes = [];
+  const client = new Client("http://localhost", {
+    async fetch(_url, init) {
+      const rows = gunzipSync(init.body).toString().trim().split("\n").map(JSON.parse);
+      for (const row of rows) writes.push([row.name, isTracingSuppressed(context.active())]);
+      return Response.json({ num_rows_inserted: rows.length });
+    },
+  });
+  const sink = new ScopeDBSink(client, { maxQueueSize: 2, maxBufferedBytes: 2048 });
+  const app = mtel.createEmitter({ source: {}, sink });
+  const other = mtel.createEmitter({ source: {}, sink });
+  const processor = otel.spanProcessor(app);
+  const body = { text: "x".repeat(1200) };
+  app.event("attached", body);
+  other.event("over.bytes", body);
+  other.event("independent");
+  app.event("over.limit");
+  await app.flush();
+  await processor.shutdown();
+  app.event("detached");
+  await app.shutdown();
+  await other.shutdown();
+  assert.match(stderr(), /byte limit/);
+  assert.match(stderr(), /row limit/);
+  assert.deepEqual(writes.sort(), [
+    ["attached", true],
+    ["detached", false],
+    ["independent", false],
+  ]);
+});

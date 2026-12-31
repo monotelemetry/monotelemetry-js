@@ -1,4 +1,3 @@
-import type { Event } from "./index.js";
 import { forwarded, runtime } from "./runtime.js";
 
 /** Read-only string fields shared across related work. */
@@ -13,28 +12,6 @@ export type ScopeFields<T> = T &
 
 const { active } = runtime;
 const empty = Object.freeze({});
-
-/**
- * Fill a missing, non-empty context key without modifying the original event.
- *
- * @example
- * ```ts
- * import * as mtel from "@monotelemetry/node";
- * const record = {
- *   time: new Date().toISOString(), name: "file.uploaded",
- *   body: { size_bytes: 4096 }, source: { service: "uploads" }, context: { file_id: "F42" },
- * };
- * const tagged = mtel.addContext(record, "project_id", "P7");
- * console.log(tagged.context.project_id);
- * ```
- */
-export function addContext(event: Event, key: string, value: string): Event {
-  if (key === "" || Object.hasOwn(event.context, key)) return event;
-  if (typeof key !== "string" || typeof value !== "string") {
-    throw new TypeError("Context keys and values must be strings");
-  }
-  return { ...event, context: { ...event.context, [key]: value } };
-}
 
 /**
  * Read the active shared fields. Outside a scope the result is empty.

@@ -484,7 +484,7 @@ test("direct events, Pino and Winston share level and message fields", async (t)
     ["warn", 40, 13],
     ["error", 50, 17],
     ["fatal", 60, 21],
-    ["audit", 55, 19],
+    ["audit", 55, undefined],
   ];
   const winstonLevels = [
     ["error", 17],
@@ -545,6 +545,7 @@ test("direct events, Pino and Winston share level and message fields", async (t)
     });
     assert.equal(log.severityNumber, expected);
     assert.equal(log.severityText, level === "audit" ? undefined : level);
+    if (level === "audit") assert.equal(attributes(log)["body.level"].intValue, raw);
     assert.deepEqual(log.body, { stringValue: "pino " + level });
   }
   for (const [level, expected] of winstonLevels) {

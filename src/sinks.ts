@@ -168,6 +168,8 @@ abstract class Router implements Sink {
 }
 
 export abstract class Wrapper extends Router {
+  readonly #sink: Sink;
+
   /**
    * Wrap a destination for per-event processing.
    *
@@ -177,13 +179,15 @@ export abstract class Wrapper extends Router {
    * const sink = new mtel.TraceIdSink(new mtel.TerminalSink());
    * ```
    */
-  constructor(
-    /** Destination receiving the processed record. */
-    readonly sink: Sink,
-  ) {
+  constructor(sink: Sink) {
     super();
     checkSink(sink);
+    this.#sink = sink;
     runtime.children.set(this, [sink]);
+  }
+
+  [prepare](name: string): Sink | undefined {
+    return select(this.#sink, name);
   }
 
   /**
@@ -197,14 +201,13 @@ export abstract class Wrapper extends Router {
    * ```
    */
   enabled(name: string): boolean {
-    return enabled(this.sink, name);
+    return enabled(this.#sink, name);
   }
 }
 
 /** Send a separate record copy to each selected destination and isolate delivery failures. */
 export class MultiSink extends Router {
-  /** Destinations in delivery order. */
-  readonly sinks: readonly Sink[];
+  readonly #sinks: readonly Sink[];
 
   /**
    * Combine any number of sinks.
@@ -223,7 +226,7 @@ export class MultiSink extends Router {
   constructor(...sinks: Sink[]) {
     super();
     sinks.forEach(checkSink);
-    this.sinks = sinks;
+    this.#sinks = sinks;
     runtime.children.set(this, sinks);
   }
 
@@ -241,7 +244,7 @@ export class MultiSink extends Router {
    */
   enabled(name: string): boolean {
     try {
-      return this.sinks.some((sink) => enabled(sink, name));
+      return this.#sinks.some((sink) => enabled(sink, name));
     } catch {
       return true;
     }
@@ -249,7 +252,7 @@ export class MultiSink extends Router {
 
   [prepare](name: string): Sink | undefined {
     const selected: Sink[] = [];
-    for (const sink of this.sinks) {
+    for (const sink of this.#sinks) {
       try {
         const target = select(sink, name);
         if (target) selected.push(target);
@@ -312,11 +315,11 @@ export class MapSink extends Wrapper {
     return true;
   }
 
-  [prepare]() {
+  override [prepare]() {
     return {
       emit: (record: Event) => {
         const mapped = this.transform(record);
-        return select(this.sink, mapped.name)?.emit(mapped);
+        return super[prepare](mapped.name)?.emit(mapped);
       },
     };
   }
@@ -383,10 +386,10 @@ export class FilterSink extends Wrapper {
     return (this.filter.by !== "name" || this.filter.accepts(name)) && super.enabled(name);
   }
 
-  [prepare](name: string) {
+  override [prepare](name: string) {
     const filter = this.filter;
-    if (filter.by === "name") return filter.accepts(name) ? select(this.sink, name) : undefined;
-    const target = select(this.sink, name);
+    if (filter.by === "name") return filter.accepts(name) ? super[prepare](name) : undefined;
+    const target = super[prepare](name);
     if (!target) return;
     return {
       emit(record: Event) {

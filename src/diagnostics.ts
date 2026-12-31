@@ -10,24 +10,10 @@ function reason(error: unknown): string {
   if (code === "ENOSPC") return "no space left on device";
   if (code === "ECONNREFUSED") return "connection refused";
   if (code === "ENOTFOUND") return "host not found";
-  if (code === "40001") return "serialization failure after retries, SQLSTATE 40001";
-  if (code === "40P01") return "deadlock after retries, SQLSTATE 40P01";
-  if (code === "42501") return "permission denied";
-  if (code === "42703") return "column does not exist";
-  if (
-    code === "42P01" ||
-    (typeof error.message === "string" &&
-      error.message.startsWith("Catalog Error: Table with name ") &&
-      error.message.includes("does not exist"))
-  ) {
-    return "table does not exist";
-  }
   const status = "httpStatus" in error ? error.httpStatus : undefined;
   if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status < 600) {
     return `HTTP ${status}`;
   }
-  if (error.message === "PostgreSQL did not insert the full batch") return "unexpected row count";
-  if (error.name === "PartialFailureError") return "some rows were rejected";
   return error instanceof TypeError ? "invalid value" : "";
 }
 

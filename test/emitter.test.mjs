@@ -26,8 +26,6 @@ test("empty context keys are ignored while empty values shadow parent fields", a
     assert.deepEqual(mtel.context(), { file_id: "outer" });
   });
   assert.deepEqual(events[0].context, { file_id: "" });
-  assert.equal(mtel.addContext(events[0], "", "ignored"), events[0]);
-  assert.deepEqual(mtel.addContext(events[0], "file_id", "other").context, { file_id: "" });
 });
 
 test("renaming a body field keeps the same serialization rules", async () => {

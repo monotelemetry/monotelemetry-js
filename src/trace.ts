@@ -1,6 +1,6 @@
 import type { Context, ContextManager, SpanContext } from "@opentelemetry/api";
 import type { Fields } from "./context.js";
-import { reporting, runtime } from "./runtime.js";
+import { reporting } from "./runtime.js";
 
 interface TraceHooks {
   isTracingSuppressed(context: Context): boolean;
@@ -65,10 +65,6 @@ export function suppressed(): boolean {
 export function tracingSuppressed() {
   const active = tracing();
   return !!active?.hooks.isTracingSuppressed(active.context.active());
-}
-
-export function suppressDeliveryTracing() {
-  runtime.withoutInstrumentation ??= withoutTracing;
 }
 
 export function withoutTracing<T>(write: () => T): T {

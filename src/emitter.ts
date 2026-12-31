@@ -102,7 +102,7 @@ function emitter<T extends object>(options: Options<T>): Emitter {
       const target = destination(name);
       if (!target || closing) return;
       const fields = context();
-      reporting.run({}, () =>
+      reporting.run(this.delivery ?? {}, () =>
         write(target, {
           time: new Date().toISOString(),
           name,
@@ -123,7 +123,7 @@ function emitter<T extends object>(options: Options<T>): Emitter {
       try {
         const target = destination(name);
         if (!target || closing) return;
-        reporting.run({}, () =>
+        reporting.run(this.delivery ?? {}, () =>
           write(target, { time, name, body, source: { ...captured, ...source }, context }),
         );
       } catch (error) {

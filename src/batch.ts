@@ -1,5 +1,5 @@
 import { warn } from "./diagnostics.js";
-import { deliver, immediateEncoders } from "./runtime.js";
+import { currentDelivery, deliver, type Delivery, immediateEncoders } from "./runtime.js";
 import type { Event, Sink } from "./index.js";
 
 export interface QueueOptions {
@@ -48,6 +48,7 @@ export class BatchSink implements Sink {
   readonly #limits;
   #batch: string[] = [];
   #batchBytes = 0;
+  #delivery?: Delivery;
   #pendingBytes = 0;
   #pending = 0;
   #timer?: NodeJS.Timeout;
@@ -160,6 +161,9 @@ export class BatchSink implements Sink {
   }
 
   #enqueue({ row, bytes }: { row: string; bytes: number }) {
+    const run = currentDelivery();
+    if (this.#batch.length && this.#delivery !== run) this.#dispatch();
+    this.#delivery = run;
     this.#batch.push(row);
     this.#batchBytes += bytes;
     this.#pendingBytes += bytes;
@@ -175,12 +179,13 @@ export class BatchSink implements Sink {
     clearTimeout(this.#timer);
     this.#timer = undefined;
     const batch = this.#batch;
+    const run = this.#delivery;
     const bytes = this.#batchBytes;
     this.#batch = [];
     this.#batchBytes = 0;
     this.#writes = this.#writes.then(async () => {
       try {
-        await deliver(() => this.#write(batch));
+        await deliver(() => this.#write(batch), run);
       } catch (error) {
         warn(`${this.constructor.name} batch write failed`, error, batch.length);
       } finally {

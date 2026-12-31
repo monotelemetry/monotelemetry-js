@@ -10,7 +10,10 @@ interface Bindings {
 
 export type Emit = (name: string, body?: EventBody) => void;
 
+export type Delivery = <T>(write: () => T) => T;
+
 export interface Emitter {
+  delivery?: { run: Delivery; users: number };
   source: Source;
   emit(caller: Emit, name: string, body?: EventBody): void;
   capture(record: Event): void;
@@ -22,11 +25,10 @@ export interface Emitter {
 interface Runtime {
   active: AsyncLocalStorage<Bindings>;
   forwarded?: AsyncLocalStorage<unknown>;
-  reporting: AsyncLocalStorage<object>;
+  reporting: AsyncLocalStorage<{ run?: Delivery }>;
   local: AsyncLocalStorage<Emitter>;
   defaultEmitter?: Emitter;
-  delivery?: AsyncLocalStorage<<T>(write: () => T) => T>;
-  withoutInstrumentation?: <T>(write: () => T) => T;
+  delivery?: AsyncLocalStorage<Delivery>;
   children: WeakMap<object, readonly Sink[]>;
   owners?: WeakMap<Sink, number>;
   immediateEncoders?: WeakSet<Sink["emit"]>;
@@ -37,7 +39,7 @@ const host = globalThis as typeof globalThis & { [key]?: Runtime };
 
 export const runtime: Runtime = (host[key] ??= {
   active: new AsyncLocalStorage<Bindings>(),
-  reporting: new AsyncLocalStorage<object>(),
+  reporting: new AsyncLocalStorage<{ run?: Delivery }>(),
   local: new AsyncLocalStorage<Emitter>(),
   children: new WeakMap<object, readonly Sink[]>(),
 });
@@ -46,10 +48,13 @@ export const { reporting } = runtime;
 export const forwarded = (runtime.forwarded ??= new AsyncLocalStorage<unknown>());
 export const immediateEncoders = (runtime.immediateEncoders ??= new WeakSet<Sink["emit"]>());
 
-export const delivery = (runtime.delivery ??= new AsyncLocalStorage<<T>(write: () => T) => T>());
+export const delivery = (runtime.delivery ??= new AsyncLocalStorage<Delivery>());
 
-export function deliver<T>(write: () => T): T {
-  const run = delivery.getStore() ?? runtime.withoutInstrumentation;
+export function currentDelivery() {
+  return delivery.getStore() ?? reporting.getStore()?.run;
+}
+
+export function deliver<T>(write: () => T, run: Delivery | undefined): T {
   return reporting.run({}, () => (run ? run(write) : write()));
 }
 

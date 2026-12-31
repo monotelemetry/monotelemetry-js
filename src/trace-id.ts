@@ -1,13 +1,12 @@
-import { addContext } from "./context.js";
 import type { Event } from "./index.js";
 import { incomingTraceId } from "./propagation.js";
-import { prepare, select, Wrapper } from "./sinks.js";
+import { prepare, Wrapper } from "./sinks.js";
 
 export abstract class ContextWrapper extends Wrapper {
   protected abstract enrich(record: Event): Event;
 
-  [prepare](name: string) {
-    const target = select(this.sink, name);
+  override [prepare](name: string) {
+    const target = super[prepare](name);
     if (!target) return;
     return {
       emit: (record: Event) => target.emit(this.enrich(record)),
@@ -30,8 +29,9 @@ export abstract class ContextWrapper extends Wrapper {
  */
 export class TraceIdSink extends ContextWrapper {
   protected enrich(record: Event) {
-    if (Object.hasOwn(record.context, "span_id")) return record;
+    const { context } = record;
+    if (Object.hasOwn(context, "trace_id") || Object.hasOwn(context, "span_id")) return record;
     const id = incomingTraceId();
-    return id ? addContext(record, "trace_id", id) : record;
+    return id ? { ...record, context: { ...context, trace_id: id } } : record;
   }
 }

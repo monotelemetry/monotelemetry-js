@@ -34,7 +34,8 @@ export class PostgresSink extends BatchSink {
    * }
    * ```
    */
-  constructor(client: Client | Pool, { table = "events", ...options }: DatabaseSinkOptions = {}) {
+  constructor(client: Client | Pool, options: DatabaseSinkOptions = {}) {
+    const { table = "events" } = options;
     const parts = tableName(table, 2).split(".");
     if (parts.some((part) => part.length > 63)) throw new TypeError("PostgreSQL identifier too long");
     const target = parts.map((part) => `"${part}"`).join(".");

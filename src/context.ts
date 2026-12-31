@@ -31,7 +31,7 @@ export function metadata() {
 }
 
 /**
- * Capture the current fields and overlay the supplied strings, ignoring empty keys. Call run to activate them.
+ * Capture the current fields and overlay the supplied strings, ignoring empty keys. The emitter is selected when you call run.
  *
  * @example
  * ```ts

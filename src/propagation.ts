@@ -71,7 +71,7 @@ function remoteFrom(headers: Carrier): Remote | undefined {
   return { parent, state: raw && validState(raw) ? raw : undefined };
 }
 
-function decode(headers: Carrier, annotations?: Map<string, string>): Fields {
+function decode(headers: Carrier, annotations: Map<string, string>): Fields {
   const raw = header(headers, "baggage");
   if (!raw || Buffer.byteLength(raw) > 8192) return {};
   const entries = new Map<string, string>();
@@ -89,39 +89,13 @@ function decode(headers: Carrier, annotations?: Map<string, string>): Fields {
     const suffix = properties(parts);
     if (suffix === undefined) continue;
     entries.set(key, decodeValue(value));
-    if (suffix) annotations?.set(key, suffix);
-    else annotations?.delete(key);
+    if (suffix) annotations.set(key, suffix);
+    else annotations.delete(key);
   }
   return Object.fromEntries(entries);
 }
 
-/**
- * Read valid baggage fields that are absent locally without activating them.
- *
- * @example
- * ```ts
- * import * as transport from "@monotelemetry/node/propagation";
- * const fields = transport.extract({ baggage: "file_id=F42" });
- * console.log(fields.file_id);
- * ```
- */
-export function extract(headers: Carrier): Fields {
-  return decode(headers);
-}
-
-/**
- * Encode active fields, preserving existing outgoing members and their properties.
- *
- * @example
- * ```ts
- * import * as mtel from "@monotelemetry/node";
- * import * as transport from "@monotelemetry/node/propagation";
- * mtel.scope({ file_id: "F42" }).run(() => {
- *   console.log(transport.baggage("project_id=P7"));
- * });
- * ```
- */
-export function baggage(previous?: string | null): string | undefined {
+function baggage(previous: string | null): string | undefined {
   let bytes = Buffer.byteLength(previous ?? "");
   if (previous && bytes >= 8192) return previous;
   const members = previous ? previous.split(",") : [];

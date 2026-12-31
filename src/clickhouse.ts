@@ -26,7 +26,8 @@ export class ClickHouseSink extends BatchSink {
    * }
    * ```
    */
-  constructor(client: ClickHouseClient, { table = "events", ...options }: DatabaseSinkOptions = {}) {
+  constructor(client: ClickHouseClient, options: DatabaseSinkOptions = {}) {
+    const { table = "events" } = options;
     const [name, database] = tableName(table, 2).split(".").reverse();
     const target = database ? "{database:Identifier}.{table:Identifier}" : "{table:Identifier}";
     super(async (rows) => {

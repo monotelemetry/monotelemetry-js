@@ -9,14 +9,13 @@ import type { Resource } from "@opentelemetry/resources";
 import { levelNames } from "./adapters.js";
 import type { Body, Event, Sink, Source, Value } from "./index.js";
 import { delivery } from "./runtime.js";
-import { prepare } from "./sinks.js";
+import { prepare, Wrapper } from "./sinks.js";
 import { traceContext, tracingSuppressed, withoutTracing, withSpanIds } from "./trace.js";
-import { ContextWrapper } from "./trace-id.js";
 
 export { spanProcessor } from "./spans.js";
 
 /** Fill missing context.trace_id and context.span_id unless either conflicts with the active span. */
-export class SpanContextSink extends ContextWrapper {
+export class SpanContextSink extends Wrapper {
   /**
    * Wrap a sink to copy the active span’s IDs at delivery.
    *
@@ -35,10 +34,10 @@ export class SpanContextSink extends ContextWrapper {
   override [prepare](name: string) {
     const target = super[prepare](name);
     if (!target) return;
-    return { emit: (record: Event) => delivery.run(withoutTracing, () => target.emit(record)) };
+    return { emit: (record: Event) => delivery.run(withoutTracing, () => target.emit(this.#enrich(record))) };
   }
 
-  protected enrich(record: Event) {
+  #enrich(record: Event) {
     if (spanSummary(record) || typeof record.source.trace_flags === "number") return record;
     const span = traceContext();
     if (!span) return record;
@@ -47,6 +46,7 @@ export class SpanContextSink extends ContextWrapper {
   }
 }
 
+/** @inline */
 interface LoggerProvider {
   getLogger(
     name: string,
@@ -57,6 +57,7 @@ interface LoggerProvider {
   };
 }
 
+/** @inline */
 interface LogRecordProcessor {
   onEmit(record: unknown, context?: Context): void;
   forceFlush(): Promise<void>;

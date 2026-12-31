@@ -21,7 +21,7 @@ import { current } from "./runtime.js";
  * await mtel.shutdown();
  * ```
  */
-export function logStream(app?: Pick<Emitter, "run">): Writable {
+export function logStream(app?: Emitter): Writable {
   if (!app) return new LogStream(current);
   const bound = app.run(current);
   return new LogStream(() => bound);

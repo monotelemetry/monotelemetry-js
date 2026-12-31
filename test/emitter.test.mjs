@@ -65,7 +65,7 @@ test("a local emitter follows async work and restores the enclosing emitter", as
   t.after(() => mtel.shutdown());
   await mtel.scope({ file_id: "F42" }).run(async () => {
     await worker.run(async () => {
-      assert.equal(wire.baggage(), "file_id=F42");
+      assert.equal(wire.inject().get("baggage"), "file_id=F42");
       mtel.event("start");
       mtel.init(options("default"));
       assert.throws(() => mtel.init(options("another")), /already initialized/);
@@ -110,13 +110,13 @@ test("emitter scopes save the current IDs and route later work to the chosen emi
 
   await caller.scope({ request_id: "R9" }).run(async () => {
     assert.equal(
-      original.run(() => wire.baggage()),
+      original.run(() => wire.inject().get("baggage")),
       "file_id=F1;old, project_id=P7;tag",
     );
     await assert.rejects(
       updated.run(async () => {
         await setImmediate();
-        assert.equal(wire.baggage(), "file_id=F42, project_id=P7;tag");
+        assert.equal(wire.inject().get("baggage"), "file_id=F42, project_id=P7;tag");
         mtel.event("file.indexed");
         caller.event("explicit");
         throw new Error("stop");

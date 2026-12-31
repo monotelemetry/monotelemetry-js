@@ -2,19 +2,6 @@ import type { Event } from "./index.js";
 import { forwarded } from "./runtime.js";
 import { prepare, Wrapper } from "./sinks.js";
 
-export abstract class ContextWrapper extends Wrapper {
-  protected abstract enrich(record: Event): Event;
-
-  /** @internal */
-  override [prepare](name: string) {
-    const target = super[prepare](name);
-    if (!target) return;
-    return {
-      emit: (record: Event) => target.emit(this.enrich(record)),
-    };
-  }
-}
-
 /**
  * Copy the forwarded W3C trace ID when both trace_id and span_id are absent from the event context.
  *
@@ -29,8 +16,15 @@ export abstract class ContextWrapper extends Wrapper {
  * await app.shutdown();
  * ```
  */
-export class TraceIdSink extends ContextWrapper {
-  protected enrich(record: Event) {
+export class TraceIdSink extends Wrapper {
+  /** @internal */
+  override [prepare](name: string) {
+    const target = super[prepare](name);
+    if (!target) return;
+    return { emit: (record: Event) => target.emit(this.#enrich(record)) };
+  }
+
+  #enrich(record: Event) {
     const { context } = record;
     if (Object.hasOwn(context, "trace_id") || Object.hasOwn(context, "span_id")) return record;
     const id = forwarded.getStore()?.parent.slice(3, 35);

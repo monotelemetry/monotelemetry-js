@@ -29,7 +29,8 @@ export class SnowflakeSink extends BatchSink {
    * }
    * ```
    */
-  constructor(connection: Connection, { table = "events", ...options }: DatabaseSinkOptions = {}) {
+  constructor(connection: Connection, options: DatabaseSinkOptions = {}) {
+    const { table = "events" } = options;
     const target = tableName(table, 3);
     super(async (rows) => {
       await new Promise<void>((resolve, reject) => {

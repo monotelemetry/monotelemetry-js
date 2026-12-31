@@ -95,7 +95,11 @@ const app: Emitter = createEmitter({ source: {}, sink: new OpenTelemetrySink({ g
 logStream(app).end();
 wrapFetch();
 inject();
-await spanProcessor({ run: app.run }).shutdown();
+await spanProcessor(app).shutdown();
+type Scope = ReturnType<Emitter["scope"]>;
+type ExcludesScope<T> = Scope extends T ? false : true;
+const logRequiresEmitter: ExcludesScope<Parameters<typeof logStream>[0]> = true;
+const spanRequiresEmitter: ExcludesScope<Parameters<typeof spanProcessor>[0]> = true;
 await app.shutdown();
 `,
   );
@@ -154,7 +158,7 @@ test("independent installations share late initialization, context and emitter l
     wire.receive({ baggage: "post_id=P1;tag", traceparent }).run(async () => {
       await Promise.resolve();
       assert.equal(localWire.inject().get("traceparent"), traceparent);
-      assert.equal(localWire.baggage(), "post_id=P1;tag");
+      assert.equal(localWire.inject().get("baggage"), "post_id=P1;tag");
       event("comment.posted");
     }),
     lib.scope({ post_id: "P2" }).run(() =>

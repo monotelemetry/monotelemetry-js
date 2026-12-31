@@ -32,7 +32,8 @@ export class ScopeDBSink implements Sink {
    * }
    * ```
    */
-  constructor(client: Client, { table = "events", ...options }: DatabaseSinkOptions = {}) {
+  constructor(client: Client, options: DatabaseSinkOptions = {}) {
+    const { table = "events" } = options;
     this.#limits = queueLimits(options);
     const [name, schema, database] = tableName(table, 3).split(".").reverse();
     this.#builder = client

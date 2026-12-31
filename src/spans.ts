@@ -77,7 +77,7 @@ function spanBody(span: RecordedSpan) {
  * await mtel.shutdown();
  * ```
  */
-export function spanProcessor(app?: Pick<Emitter, "run">) {
+export function spanProcessor(app?: Emitter) {
   const bound = app?.run(current);
   if (bound) {
     const guard = (bound.delivery ??= { run: withoutTracing, users: 0 });

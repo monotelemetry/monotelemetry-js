@@ -66,12 +66,23 @@ export class BatchSink implements Sink {
     this.#write = write;
   }
 
-  #snapshot(record: Event, wait: boolean) {
+  /**
+   * Queue a record immediately. Full queues drop new records.
+   *
+   * @example
+   * ```ts
+   * import type { Event, Sink } from "@monotelemetry/node";
+   * function enqueue(sink: Sink, record: Event) {
+   *   return sink.emit(record);
+   * }
+   * ```
+   */
+  emit(record: Event): void {
     if (this.#shutdown) {
       warn(`${this.constructor.name} dropped an event because the sink is closed`);
       return;
     }
-    if (!wait && this.#pending >= this.#limits.maxQueueSize) {
+    if (this.#pending >= this.#limits.maxQueueSize) {
       warn(`${this.constructor.name} dropped an event because its queue is full (row limit)`);
       return;
     }
@@ -98,70 +109,10 @@ export class BatchSink implements Sink {
       warn(`${this.constructor.name} dropped an event because JSON encoding failed`);
       return;
     }
-    return { row, bytes };
-  }
-
-  #full(bytes: number) {
-    return (
-      this.#pending >= this.#limits.maxQueueSize || this.#pendingBytes + bytes > this.#limits.maxBufferedBytes
-    );
-  }
-
-  /**
-   * Queue a record immediately. Full queues drop new records.
-   *
-   * @example
-   * ```ts
-   * import type { Pool } from "pg";
-   * import { PostgresSink } from "@monotelemetry/node/postgres";
-   * import * as mtel from "@monotelemetry/node";
-   * async function write(pool: Pool, record: mtel.Event) {
-   *   const sink = new PostgresSink(pool);
-   *   sink.emit(record);
-   *   await sink.shutdown();
-   * }
-   * ```
-   */
-  emit(record: Event): void {
-    const item = this.#snapshot(record, false);
-    if (!item) return;
-    if (this.#full(item.bytes)) {
+    if (this.#pendingBytes + bytes > this.#limits.maxBufferedBytes) {
       warn(`${this.constructor.name} dropped an event because its queue is full (byte limit)`);
       return;
     }
-    this.#enqueue(item);
-  }
-
-  /**
-   * Wait for queue space before enqueueing. Use flush to wait for delivery.
-   *
-   * @example
-   * ```ts
-   * import type { Pool } from "pg";
-   * import { PostgresSink } from "@monotelemetry/node/postgres";
-   * import * as mtel from "@monotelemetry/node";
-   * async function write(pool: Pool, record: mtel.Event) {
-   *   const sink = new PostgresSink(pool);
-   *   await sink.emitAsync(record);
-   *   await sink.shutdown();
-   * }
-   * ```
-   */
-  async emitAsync(record: Event): Promise<void> {
-    const item = this.#snapshot(record, true);
-    if (!item) return;
-    while (this.#full(item.bytes)) {
-      if (this.#batch.length) this.#dispatch();
-      await this.#writes;
-      if (this.#shutdown) {
-        warn(`${this.constructor.name} dropped an event because the sink is closed`);
-        return;
-      }
-    }
-    this.#enqueue(item);
-  }
-
-  #enqueue({ row, bytes }: { row: string; bytes: number }) {
     const run = currentDelivery();
     if (this.#batch.length && this.#delivery !== run) this.#dispatch();
     this.#delivery = run;
@@ -201,14 +152,9 @@ export class BatchSink implements Sink {
    *
    * @example
    * ```ts
-   * import type { Pool } from "pg";
-   * import { PostgresSink } from "@monotelemetry/node/postgres";
-   * import * as mtel from "@monotelemetry/node";
-   * async function write(pool: Pool, record: mtel.Event) {
-   *   const sink = new PostgresSink(pool);
-   *   sink.emit(record);
-   *   await sink.flush();
-   *   await sink.shutdown();
+   * import type { Sink } from "@monotelemetry/node";
+   * async function checkpoint(sink: Sink) {
+   *   await sink.flush?.();
    * }
    * ```
    */
@@ -236,13 +182,9 @@ export class BatchSink implements Sink {
    *
    * @example
    * ```ts
-   * import type { Pool } from "pg";
-   * import { PostgresSink } from "@monotelemetry/node/postgres";
-   * import * as mtel from "@monotelemetry/node";
-   * async function write(pool: Pool, record: mtel.Event) {
-   *   const sink = new PostgresSink(pool);
-   *   sink.emit(record);
-   *   await sink.shutdown();
+   * import type { Sink } from "@monotelemetry/node";
+   * async function finish(sink: Sink) {
+   *   await sink.shutdown?.();
    * }
    * ```
    */

@@ -151,7 +151,7 @@ function emitter<T extends object>(options: Options<T>): Output {
 /** A destination and source shared by events and scoped work. */
 export interface Emitter {
   /**
-   * Send an event to this emitter using the active context.
+   * Send an event to this emitter using the active context. Body fields accept JSON values and Error objects.
    *
    * @example
    * ```ts
@@ -310,6 +310,7 @@ export function init<T extends object>(options: Options<T> | string, sink?: Sink
 
 /**
  * Record an occurrence with the local or default emitter. Without either, the call does nothing.
+ * Body fields accept JSON values and Error objects.
  *
  * @example
  * ```ts

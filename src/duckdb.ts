@@ -25,7 +25,8 @@ export class DuckDBSink extends BatchSink {
    * }
    * ```
    */
-  constructor(connection: DuckDBConnection, { table = "events", ...options }: DatabaseSinkOptions = {}) {
+  constructor(connection: DuckDBConnection, options: DatabaseSinkOptions = {}) {
+    const { table = "events" } = options;
     const target = tableName(table, 3)
       .split(".")
       .map((part) => `"${part}"`)

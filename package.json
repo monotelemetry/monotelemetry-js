@@ -25,6 +25,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./aggregate": {
+      "types": "./dist/aggregate.d.ts",
+      "default": "./dist/aggregate.js"
+    },
     "./bigquery": {
       "types": "./dist/bigquery.d.ts",
       "default": "./dist/bigquery.js"

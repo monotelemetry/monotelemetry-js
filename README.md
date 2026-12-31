@@ -21,7 +21,7 @@ mtel.init("uploads", new mtel.TerminalSink());
 
 mtel.scope({ project_id: "P7", file_id: "F42" }).run(() => {
   mtel.event("file.uploaded", { size_bytes: 4096 });
-  mtel.event("file.indexed", { page_count: 3 });
+  mtel.event("file.indexed", { pages: 3 });
 });
 
 await mtel.shutdown();
@@ -29,7 +29,7 @@ await mtel.shutdown();
 
 Run `node main.mjs`. Look for `file.uploaded` and `file.indexed` in the terminal. Both lines should include `project_id="P7"` and `file_id="F42"`.
 
-- **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `page_count`.
+- **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `pages`.
 - **Source** describes where the event came from. The emitter supplies `service`. The terminal hides source fields by default.
 - **Context** carries the IDs shared by both events. `mtel.scope(...)` captures the current IDs and overlays your fields. `run` activates them for the callback and the async work it starts.
 
@@ -45,7 +45,7 @@ import * as mtel from "@monotelemetry/node";
 
 async function index() {
   await setImmediate();
-  mtel.event("file.indexed", { page_count: 3 });
+  mtel.event("file.indexed", { pages: 3 });
 }
 
 mtel.init("uploads", new mtel.TerminalSink());

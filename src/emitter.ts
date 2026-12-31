@@ -208,7 +208,7 @@ function handle(app: Emitter) {
          *   sink: new mtel.TerminalSink(),
          * });
          * await app.scope({ file_id: "F42" }).run(async () => {
-         *   mtel.event("file.indexed", { page_count: 3 });
+         *   mtel.event("file.indexed", { pages: 3 });
          * });
          * await app.shutdown();
          * ```
@@ -333,7 +333,7 @@ export function init<T extends object>(options: Options<T> | string, sink?: Sink
  * import * as mtel from "@monotelemetry/node";
  * mtel.init("uploads", new mtel.TerminalSink());
  * mtel.scope({ file_id: "F42" }).run(() => {
- *   mtel.event("file.indexed", { page_count: 3 });
+ *   mtel.event("file.indexed", { pages: 3 });
  * });
  * await mtel.shutdown();
  * ```

@@ -1,3 +1,4 @@
+import * as wire from "@monotelemetry/node/propagation";
 import { collectorSink } from "./collector.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -121,7 +122,7 @@ test("only wrapped sinks correlate unsampled work, independently of span process
         await setImmediate();
         app.event("cache.miss");
         mtel.scope({ trace_id: "explicit" }).run(() => app.event("explicit"));
-        assert.equal(mtel.propagation().inject().get("baggage"), "file_id=F42");
+        assert.equal(wire.inject().get("baggage"), "file_id=F42");
         span.end();
         return span.spanContext().spanId;
       });

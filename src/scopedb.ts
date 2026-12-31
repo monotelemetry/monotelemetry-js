@@ -4,7 +4,7 @@
  */
 
 import type { AppendStream, AppendStreamBuilder, Client } from "scopedb";
-import { batchSize, intervalMs, queueLimits, tableName, type SinkOptions } from "./batch.js";
+import { batchSize, intervalMs, queueLimits, tableName, type DatabaseSinkOptions } from "./batch.js";
 import { warn } from "./diagnostics.js";
 import { currentDelivery, deliver } from "./runtime.js";
 import type { Event, Sink } from "./index.js";
@@ -32,7 +32,7 @@ export class ScopeDBSink implements Sink {
    * }
    * ```
    */
-  constructor(client: Client, { table = "events", ...options }: SinkOptions = {}) {
+  constructor(client: Client, { table = "events", ...options }: DatabaseSinkOptions = {}) {
     this.#limits = queueLimits(options);
     const [name, schema, database] = tableName(table, 3).split(".").reverse();
     this.#builder = client

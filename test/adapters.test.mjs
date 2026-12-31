@@ -1,3 +1,5 @@
+import { logStream } from "@monotelemetry/node/log";
+import * as wire from "@monotelemetry/node/propagation";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { channel } from "node:diagnostics_channel";
@@ -61,7 +63,7 @@ test("SpanContextSink and captured logs only fill compatible IDs", async (t) => 
     }),
   });
   t.after(() => app.shutdown());
-  const logger = pino({ base: null }, app.logStream());
+  const logger = pino({ base: null }, logStream(app));
   const span = { traceId: "a".repeat(32), spanId: "b".repeat(16), traceFlags: 1 };
   const pair = { trace_id: span.traceId, span_id: span.spanId };
   context.with(trace.setSpanContext(ROOT_CONTEXT, span), () => {
@@ -102,7 +104,7 @@ test("buffered logs keep the emitter, fields and active span from each write", (
     });
   const worker = app("worker");
   const audit = app("audit");
-  const stream = mtel.logStream();
+  const stream = logStream();
   const logger = pino({ base: null }, stream);
   const first = { traceId: "1".repeat(32), spanId: "a".repeat(16) };
   const second = { traceId: "2".repeat(32), spanId: "b".repeat(16) };
@@ -141,7 +143,7 @@ test("a queued failure and its Pino log keep the submitting request, not the cal
     },
   });
   t.after(() => app.shutdown());
-  const logger = pino({ base: null }, mtel.logStream());
+  const logger = pino({ base: null }, logStream());
   const drain = app.run(() =>
     AsyncLocalStorage.bind(async (job) => {
       try {
@@ -214,7 +216,7 @@ test("processors still flush the bound or active emitter when only logs were wri
   });
   for (const app of [worker, undefined]) {
     const provider = new TracerProvider({ spanProcessors: [spanProcessor(app)] });
-    const stream = (app ?? mtel).logStream();
+    const stream = logStream(app);
     worker.run(() => {
       stream.cork();
       stream.write('{"msg":"first"}');
@@ -283,7 +285,7 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
       base: null,
       timestamp: () => ',"time":1700000000123',
     },
-    mtel.logStream(),
+    logStream(),
   );
   const auditOutput = collectorSink(t, endpoint);
   const audit = mtel.createEmitter({ source: { service: "audit" }, sink: auditOutput.sink });
@@ -292,7 +294,7 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
       winston.format.timestamp({ format: () => "2025-06-05T04:03:02.001Z" }),
       winston.format.json(),
     ),
-    transports: [new winston.transports.Stream({ stream: audit.logStream() })],
+    transports: [new winston.transports.Stream({ stream: logStream(audit) })],
   });
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   const provider = new TracerProvider({ spanProcessors: [spanProcessor()] });
@@ -452,21 +454,21 @@ test("direct events, Pino and Winston share level and message fields", async (t)
       },
     }),
   });
-  const logger = pino({ level: "trace", base: null, customLevels: { audit: 55 } }, sdk.logStream());
+  const logger = pino({ level: "trace", base: null, customLevels: { audit: 55 } }, logStream(sdk));
   const win = winston.createLogger({
     levels: { ...winston.config.npm.levels, audit: 7 },
     level: "audit",
-    transports: [new winston.transports.Stream({ stream: sdk.logStream() })],
+    transports: [new winston.transports.Stream({ stream: logStream(sdk) })],
   });
   const syslog = winston.createLogger({
     levels: winston.config.syslog.levels,
     level: "debug",
-    transports: [new winston.transports.Stream({ stream: sdk.logStream() })],
+    transports: [new winston.transports.Stream({ stream: logStream(sdk) })],
   });
   const cli = winston.createLogger({
     levels: winston.config.cli.levels,
     level: "silly",
-    transports: [new winston.transports.Stream({ stream: sdk.logStream() })],
+    transports: [new winston.transports.Stream({ stream: logStream(sdk) })],
   });
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   const provider = new TracerProvider({ spanProcessors: [spanProcessor(sdk)] });
@@ -595,10 +597,10 @@ test("Pino and Winston keep exception details without inferring failures from lo
       },
     }),
   });
-  const logger = pino({ name: "api", base: {} }, sdk.logStream());
+  const logger = pino({ name: "api", base: {} }, logStream(sdk));
   const win = winston.createLogger({
     format: winston.format.combine(winston.format.label({ label: "audit" }), winston.format.json()),
-    transports: [new winston.transports.Stream({ stream: sdk.logStream() })],
+    transports: [new winston.transports.Stream({ stream: logStream(sdk) })],
   });
   t.after(() => win.close());
   const failures = [
@@ -684,7 +686,7 @@ test("captured logs share field paths before and after OTLP projection", async (
       },
     }),
   });
-  const stream = sdk.logStream();
+  const stream = logStream(sdk);
   const logger = pino({ name: "store" }, stream);
   const win = winston.createLogger({
     format: winston.format.combine(winston.format.label({ label: "store" }), winston.format.json()),
@@ -770,10 +772,10 @@ test("native events, Winston and Pino retain structured causes through OTLP", as
   });
   const logger = winston.createLogger({
     format: winston.format.json(),
-    transports: [new winston.transports.Stream({ stream: sdk.logStream() })],
+    transports: [new winston.transports.Stream({ stream: logStream(sdk) })],
   });
   t.after(() => logger.close());
-  const pinoLogger = pino({ serializers: { err: pino.stdSerializers.errWithCause } }, sdk.logStream());
+  const pinoLogger = pino({ serializers: { err: pino.stdSerializers.errWithCause } }, logStream(sdk));
   const cause = runInNewContext('new TypeError("invalid path", { cause: "empty" })');
   const error = new Error("read failed", { cause });
   sdk.event("read.failed", { error });
@@ -811,7 +813,7 @@ test("Winston metadata leaves explicit error and level fields in place", async (
       info.level = "app";
       return info;
     })(),
-    transports: [new winston.transports.Stream({ stream: sdk.logStream() })],
+    transports: [new winston.transports.Stream({ stream: logStream(sdk) })],
   });
   t.after(() => logger.close());
   const error = new TypeError("bad key");
@@ -859,7 +861,7 @@ test("log enrichment preserves explicit null and falsy fields", async () => {
       },
     },
   });
-  const stream = sdk.logStream();
+  const stream = logStream(sdk);
   for (const message of [null, false, 0, ""]) {
     stream.write({
       message,
@@ -904,7 +906,7 @@ test("Pino preserves process fields that disagree with the configured resource",
       },
     }),
   });
-  pino({ name: "logger", base: { pid: 99, hostname: "remote" } }, sdk.logStream()).warn("slow");
+  pino({ name: "logger", base: { pid: 99, hostname: "remote" } }, logStream(sdk)).warn("slow");
   await sdk.shutdown();
   await output.flush();
   assert.equal(records[0].source.processId, 17);
@@ -1081,7 +1083,7 @@ test("a logger keeps the emitting service when it enters another provider's span
     source: { service: "comments", service_version: "2" },
     sink: output.sink,
   });
-  const logger = pino({ base: null }, sdk.logStream());
+  const logger = pino({ base: null }, logStream(sdk));
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   const provider = new TracerProvider({
     resource: resourceFromAttributes({ "service.name": "worker", "service.version": "1" }),
@@ -1124,14 +1126,11 @@ test("TraceIdSink preserves the captured span's own trace ID", async () => {
   });
   const provider = new TracerProvider({ spanProcessors: [spanProcessor(app)] });
   const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-  const id = mtel
-    .propagation()
-    .receive({ traceparent })
-    .run(() => {
-      const span = provider.getTracer("worker").startSpan("write");
-      span.end();
-      return span.spanContext().traceId;
-    });
+  const id = wire.receive({ traceparent }).run(() => {
+    const span = provider.getTracer("worker").startSpan("write");
+    span.end();
+    return span.spanContext().traceId;
+  });
   await provider.shutdown();
   assert.equal(records.length, 1);
   assert.equal(records[0].name, "span");
@@ -1149,7 +1148,7 @@ test("piped Pino logs survive coalesced lines, partial UTF-8 and changes of scop
       },
     },
   });
-  const stream = mtel.logStream();
+  const stream = logStream();
   const lines = [];
   const logger = pino({ base: null }, { write: (line) => lines.push(line) });
   for (const msg of ["first", "中文", "last"]) logger.info(msg);

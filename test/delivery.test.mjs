@@ -1,3 +1,4 @@
+import * as wire from "@monotelemetry/node/propagation";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -31,10 +32,7 @@ test("database delivery preserves incoming IDs without loading OpenTelemetry", a
   });
   const id = "a".repeat(32);
   const traceparent = "00-" + id + "-" + "b".repeat(16) + "-01";
-  mtel
-    .propagation()
-    .receive({ traceparent })
-    .run(() => app.event("file.saved"));
+  wire.receive({ traceparent }).run(() => app.event("file.saved"));
   await app.shutdown();
   assert.deepEqual(
     rows.map((row) => row.context),

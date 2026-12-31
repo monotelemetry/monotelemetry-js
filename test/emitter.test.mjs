@@ -1,3 +1,5 @@
+import { logStream } from "@monotelemetry/node/log";
+import * as wire from "@monotelemetry/node/propagation";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { captureDiagnostics } from "./diagnostics.mjs";
@@ -63,7 +65,7 @@ test("a local emitter follows async work and restores the enclosing emitter", as
   t.after(() => mtel.shutdown());
   await mtel.scope({ file_id: "F42" }).run(async () => {
     await worker.run(async () => {
-      assert.equal(mtel.propagation().baggage(), "file_id=F42");
+      assert.equal(wire.baggage(), "file_id=F42");
       mtel.event("start");
       mtel.init(options("default"));
       assert.throws(() => mtel.init(options("another")), /already initialized/);
@@ -101,7 +103,6 @@ test("emitter scopes save the current IDs and route later work to the chosen emi
   t.after(() => worker.shutdown());
   t.after(() => caller.shutdown());
 
-  const wire = mtel.propagation();
   const fields = { file_id: "F42" };
   const incoming = wire.receive({ baggage: "project_id=P7;tag,file_id=F1;old" });
   const [original, updated] = incoming.run(() => [worker.scope(), worker.scope(fields)]);
@@ -210,14 +211,14 @@ test("log streams use the active emitter and spans keep the one captured at star
       },
     },
   });
-  const stream = mtel.logStream();
+  const stream = logStream();
   const provider = new TracerProvider({ spanProcessors: [spanProcessor()] });
   t.after(() => provider.shutdown());
   const file = mtel.scope({ file_id: "F42" });
   const span = worker.run(() =>
     file.run(() => {
       stream.write('{"msg":"hello"}');
-      audit.logStream().write('{"msg":"explicit"}');
+      logStream(audit).write('{"msg":"explicit"}');
       return provider.getTracer("files").startSpan("index");
     }),
   );
@@ -412,7 +413,7 @@ test("a broken name filter leaves native events, logs and spans available to oth
   const processor = spanProcessor(app);
   const provider = new TracerProvider({ spanProcessors: [processor] });
   app.run(() => mtel.event("comment.posted"));
-  app.logStream().end('{"msg":"posted"}');
+  logStream(app).end('{"msg":"posted"}');
   const span = provider.getTracer("comments").startSpan("index");
   span.addEvent("indexed");
   span.end();
@@ -582,7 +583,7 @@ test("terminal keeps repeated field names, hides source and preserves captured l
   const sink = new mtel.TerminalSink({ color: false });
   const app = mtel.createEmitter({ source: { service: "comments" }, sink });
   app.scope({ post_id: "P42" }).run(() => app.event("comment.posted", { post_id: "local", note: "a\nb" }));
-  app.logStream().end('{"level":40,"msg":"late"}\n');
+  logStream(app).end('{"level":40,"msg":"late"}\n');
   await app.shutdown();
   assert.equal(lines.length, 2);
   assert.match(
@@ -596,7 +597,7 @@ test("log diagnostics ignore split records and never print malformed input", asy
   const stderr = captureDiagnostics(t);
   const seen = [];
   const app = mtel.createEmitter({ source: {}, sink: { emit: (record) => seen.push(record.name) } });
-  const stream = app.logStream();
+  const stream = logStream(app);
   stream.write('{"event":"work.');
   stream.write('started"}\n');
   assert.equal(stderr(), "");

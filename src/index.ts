@@ -5,11 +5,9 @@
 
 import type { Fields } from "./context.js";
 
-export type { SinkOptions } from "./batch.js";
 export { context, type Fields, scope } from "./context.js";
-export { createEmitter, event, flush, init, logStream, type Options, shutdown } from "./emitter.js";
+export { createEmitter, type Emitter, event, flush, init, type Options, shutdown } from "./emitter.js";
 export { JSONSink } from "./json.js";
-export { propagation } from "./propagation.js";
 export {
   FilterSink,
   MapSink,

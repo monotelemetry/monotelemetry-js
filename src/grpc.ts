@@ -12,7 +12,7 @@ import {
   type ServerInterceptor,
 } from "@grpc/grpc-js";
 import { scope } from "./context.js";
-import { propagation } from "./propagation.js";
+import { inject, receive } from "./propagation.js";
 
 /**
  * Add shared context to outgoing RPC metadata on a trusted channel.
@@ -29,7 +29,6 @@ import { propagation } from "./propagation.js";
  */
 export function clientInterceptor(): Interceptor {
   if (arguments.length) throw new TypeError("The interceptor takes no options");
-  const wire = propagation();
   return (options, nextCall) =>
     new InterceptingCall(nextCall(options), {
       start(metadata, listener, next) {
@@ -37,7 +36,7 @@ export function clientInterceptor(): Interceptor {
         for (const key of ["baggage", "traceparent", "tracestate"]) {
           for (const value of metadata.get(key)) initial.append(key, String(value));
         }
-        const headers = wire.inject(initial);
+        const headers = inject(initial);
         metadata = metadata.clone();
         for (const [key, value] of headers) {
           if (key === "baggage" || value !== initial.get(key)) metadata.set(key, value);
@@ -65,13 +64,12 @@ export function clientInterceptor(): Interceptor {
  */
 export function serverInterceptor(): ServerInterceptor {
   if (arguments.length) throw new TypeError("The interceptor takes no options");
-  const wire = propagation();
   class IncomingCall extends ServerInterceptingCall {
     override start(listener: Parameters<ServerInterceptingCall["start"]>[0]) {
       let incoming = scope({});
       super.start({
         onReceiveMetadata(metadata) {
-          incoming = wire.receive({
+          incoming = receive({
             baggage: metadata.get("baggage").join(","),
             traceparent: metadata.get("traceparent").join(","),
             tracestate: metadata.get("tracestate").join(","),

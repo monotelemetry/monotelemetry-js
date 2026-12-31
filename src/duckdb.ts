@@ -4,7 +4,7 @@
  */
 
 import type { DuckDBConnection } from "@duckdb/node-api";
-import { BatchSink, jsonArray, tableName, type SinkOptions } from "./batch.js";
+import { BatchSink, jsonArray, tableName, type DatabaseSinkOptions } from "./batch.js";
 import { warn } from "./diagnostics.js";
 
 /** Batch event records for an existing DuckDB table. */
@@ -25,7 +25,7 @@ export class DuckDBSink extends BatchSink {
    * }
    * ```
    */
-  constructor(connection: DuckDBConnection, { table = "events", ...options }: SinkOptions = {}) {
+  constructor(connection: DuckDBConnection, { table = "events", ...options }: DatabaseSinkOptions = {}) {
     const target = tableName(table, 3)
       .split(".")
       .map((part) => `"${part}"`)

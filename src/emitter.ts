@@ -1,12 +1,18 @@
 import { basename, extname } from "node:path";
-import type { Writable } from "node:stream";
 import { types } from "node:util";
-import { type Flush, LogStream } from "./adapters.js";
+import type { Flush } from "./adapters.js";
 import { context, type ScopeFields, scope } from "./context.js";
 import { warn } from "./diagnostics.js";
 import { caughtValue } from "./errors.js";
 import type { Body, Event, EventBody, Sink, Source, Value } from "./index.js";
-import { current, type Emit, type Emitter, immediateEncoders, reporting, runtime } from "./runtime.js";
+import {
+  current,
+  type Emit,
+  type Emitter as Output,
+  immediateEncoders,
+  reporting,
+  runtime,
+} from "./runtime.js";
 import { attach, checkSink, finish, select, snapshot } from "./sinks.js";
 
 type Data<T> = T extends Value
@@ -56,7 +62,7 @@ function eventBody(body: EventBody): Body {
   return fields as Body;
 }
 
-function emitter<T extends object>(options: Options<T>): Emitter {
+function emitter<T extends object>(options: Options<T>): Output {
   const { sink } = options;
   checkSink(sink);
   const source = Object.freeze(snapshot((options.source ?? {}) as Source));
@@ -97,7 +103,7 @@ function emitter<T extends object>(options: Options<T>): Emitter {
     return closing ?? drain("flush");
   }
 
-  function emit(this: Emitter, caller: Emit, name: string, body: EventBody = {}): void {
+  function emit(this: Output, caller: Emit, name: string, body: EventBody = {}): void {
     try {
       const target = destination(name);
       if (!target || closing) return;
@@ -142,130 +148,107 @@ function emitter<T extends object>(options: Options<T>): Emitter {
   };
 }
 
-function handle(app: Emitter) {
+/** A destination and source shared by events and scoped work. */
+export interface Emitter {
+  /**
+   * Send an event to this emitter using the active context.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const app = mtel.createEmitter({
+   *   source: { service: "uploads" },
+   *   sink: new mtel.TerminalSink(),
+   * });
+   * app.event("file.uploaded", { size_bytes: 4096 });
+   * await app.shutdown();
+   * ```
+   */
+  event<T extends object>(name: string, body?: T & Input<T, Error>): void;
+  /**
+   * Select this emitter for the callback while keeping the context active at run time.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const app = mtel.createEmitter({
+   *   source: { service: "uploads" },
+   *   sink: new mtel.TerminalSink(),
+   * });
+   * app.run(() => mtel.event("file.uploaded"));
+   * await app.shutdown();
+   * ```
+   */
+  run<T>(work: () => T): T;
+  /**
+   * Capture this emitter and the current context, optionally adding or replacing fields.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const app = mtel.createEmitter({
+   *   source: { service: "uploads" },
+   *   sink: new mtel.TerminalSink(),
+   * });
+   * const file = app.scope({ file_id: "F42" });
+   * file.run(() => mtel.event("file.uploaded"));
+   * await app.shutdown();
+   * ```
+   */
+  scope<F extends object | undefined>(...fields: [] | [ScopeFields<F>]): ReturnType<typeof scope>;
+  /**
+   * Wait for this emitter’s pending writes and keep it open.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const app = mtel.createEmitter({
+   *   source: { service: "uploads" },
+   *   sink: new mtel.TerminalSink(),
+   * });
+   * app.event("file.uploaded");
+   * await app.flush();
+   * app.event("file.indexed");
+   * await app.shutdown();
+   * ```
+   */
+  flush(): Promise<void>;
+  /**
+   * Stop this emitter and drain pending writes. Shared destinations stay available to other emitters.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const app = mtel.createEmitter({
+   *   source: { service: "uploads" },
+   *   sink: new mtel.TerminalSink(),
+   * });
+   * app.event("file.uploaded");
+   * await app.shutdown();
+   * ```
+   */
+  shutdown(): Promise<void>;
+}
+
+function handle(app: Output): Emitter {
   function emit<T extends object>(name: string, body?: T & Input<T, Error>) {
     app.emit(emit, name, body as EventBody);
   }
   return {
-    /**
-     * Send an event to this emitter using the active context.
-     *
-     * @example
-     * ```ts
-     * import * as mtel from "@monotelemetry/node";
-     * const app = mtel.createEmitter({
-     *   source: { service: "uploads" },
-     *   sink: new mtel.TerminalSink(),
-     * });
-     * app.event("file.uploaded", { size_bytes: 4096 });
-     * await app.shutdown();
-     * ```
-     */
     event: emit,
-    /**
-     * Select this emitter for the callback while keeping the context active at run time.
-     *
-     * @example
-     * ```ts
-     * import * as mtel from "@monotelemetry/node";
-     * const app = mtel.createEmitter({
-     *   source: { service: "uploads" },
-     *   sink: new mtel.TerminalSink(),
-     * });
-     * app.run(() => mtel.event("file.uploaded"));
-     * await app.shutdown();
-     * ```
-     */
     run<T>(work: () => T): T {
       return runtime.local.run(app, work);
     },
-    /**
-     * Capture this emitter and the current context, optionally adding or replacing fields.
-     *
-     * @example
-     * ```ts
-     * import * as mtel from "@monotelemetry/node";
-     * const app = mtel.createEmitter({
-     *   source: { service: "uploads" },
-     *   sink: new mtel.TerminalSink(),
-     * });
-     * const file = app.scope({ file_id: "F42" });
-     * file.run(() => mtel.event("file.uploaded"));
-     * await app.shutdown();
-     * ```
-     */
     scope<F extends object | undefined>(...[fields]: [] | [ScopeFields<F>]) {
       const saved = scope(fields === undefined ? {} : fields);
       return {
-        /**
-         * Use the captured emitter and fields for the callback and its asynchronous work.
-         *
-         * @example
-         * ```ts
-         * import * as mtel from "@monotelemetry/node";
-         * const app = mtel.createEmitter({
-         *   source: { service: "uploads" },
-         *   sink: new mtel.TerminalSink(),
-         * });
-         * await app.scope({ file_id: "F42" }).run(async () => {
-         *   mtel.event("file.indexed", { pages: 3 });
-         * });
-         * await app.shutdown();
-         * ```
-         */
         run<R>(work: () => R): R {
           return runtime.local.run(app, saved.run<R>, work);
         },
       };
     },
-    /**
-     * Wait for this emitter’s pending writes and keep it open.
-     *
-     * @example
-     * ```ts
-     * import * as mtel from "@monotelemetry/node";
-     * const app = mtel.createEmitter({
-     *   source: { service: "uploads" },
-     *   sink: new mtel.TerminalSink(),
-     * });
-     * app.event("file.uploaded");
-     * await app.flush();
-     * app.event("file.indexed");
-     * await app.shutdown();
-     * ```
-     */
     flush: app.flush,
-    /**
-     * Stop this emitter and drain pending writes. Shared destinations stay available to other emitters.
-     *
-     * @example
-     * ```ts
-     * import * as mtel from "@monotelemetry/node";
-     * const app = mtel.createEmitter({
-     *   source: { service: "uploads" },
-     *   sink: new mtel.TerminalSink(),
-     * });
-     * app.event("file.uploaded");
-     * await app.shutdown();
-     * ```
-     */
     shutdown: app.shutdown,
-    /**
-     * Create a writable stream that sends JSON log records to this emitter.
-     *
-     * @example
-     * ```ts
-     * import * as mtel from "@monotelemetry/node";
-     * const app = mtel.createEmitter({
-     *   source: { service: "uploads" },
-     *   sink: new mtel.TerminalSink(),
-     * });
-     * const stream = app.logStream();
-     * stream.end(JSON.stringify({ level: 30, msg: "upload complete" }));
-     * await app.shutdown();
-     * ```
-     */
-    logStream: (): Writable => new LogStream(() => app),
   };
 }
 
@@ -283,7 +266,7 @@ function handle(app: Emitter) {
  * await app.shutdown();
  * ```
  */
-export function createEmitter<T extends object>(options: Options<T>) {
+export function createEmitter<T extends object>(options: Options<T>): Emitter {
   return handle(emitter(options));
 }
 
@@ -298,7 +281,7 @@ export function createEmitter<T extends object>(options: Options<T>) {
  * await mtel.shutdown();
  * ```
  */
-export function init(service: string, sink: Sink): ReturnType<typeof createEmitter>;
+export function init(service: string, sink: Sink): Emitter;
 /**
  * Install the process default with explicit source fields and a sink.
  *
@@ -313,7 +296,7 @@ export function init(service: string, sink: Sink): ReturnType<typeof createEmitt
  * await app.shutdown();
  * ```
  */
-export function init<T extends object>(options: Options<T>): ReturnType<typeof createEmitter>;
+export function init<T extends object>(options: Options<T>): Emitter;
 export function init<T extends object>(options: Options<T> | string, sink?: Sink) {
   if (runtime.defaultEmitter) throw new Error("Default emitter already initialized");
   if (typeof options === "string") {
@@ -375,20 +358,4 @@ export async function flush(): Promise<void> {
  */
 export async function shutdown(): Promise<void> {
   await runtime.defaultEmitter?.shutdown();
-}
-
-/**
- * Capture JSON logs from Pino or Winston with the emitter active at write time.
- *
- * @example
- * ```ts
- * import * as mtel from "@monotelemetry/node";
- * mtel.init("uploads", new mtel.TerminalSink());
- * const stream = mtel.logStream();
- * stream.end(JSON.stringify({ level: 30, msg: "upload complete" }));
- * await mtel.shutdown();
- * ```
- */
-export function logStream(): Writable {
-  return new LogStream(current);
 }

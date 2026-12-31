@@ -3,6 +3,8 @@ import type { Flush } from "./adapters.js";
 import type { Fields } from "./context.js";
 import type { Event, EventBody, Sink, Source } from "./index.js";
 
+export type Remote = { parent: string; state?: string };
+
 interface Bindings {
   fields: Fields;
   metadata?: ReadonlyMap<string, string>;
@@ -24,7 +26,7 @@ export interface Emitter {
 
 interface Runtime {
   active: AsyncLocalStorage<Bindings>;
-  forwarded?: AsyncLocalStorage<unknown>;
+  forwarded?: AsyncLocalStorage<Remote | undefined>;
   reporting: AsyncLocalStorage<{ run?: Delivery }>;
   local: AsyncLocalStorage<Emitter>;
   defaultEmitter?: Emitter;
@@ -45,7 +47,7 @@ export const runtime: Runtime = (host[key] ??= {
 });
 
 export const { reporting } = runtime;
-export const forwarded = (runtime.forwarded ??= new AsyncLocalStorage<unknown>());
+export const forwarded = (runtime.forwarded ??= new AsyncLocalStorage<Remote | undefined>());
 export const immediateEncoders = (runtime.immediateEncoders ??= new WeakSet<Sink["emit"]>());
 
 export const delivery = (runtime.delivery ??= new AsyncLocalStorage<Delivery>());

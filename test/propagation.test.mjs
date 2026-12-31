@@ -1,3 +1,4 @@
+import * as wire from "@monotelemetry/node/propagation";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -17,7 +18,6 @@ test("plain events and forwarding load no OpenTelemetry modules", async () => {
       },
     }),
   });
-  const wire = mtel.propagation();
   wire.receive({ traceparent: parent, baggage: "post_id=P42" }).run(() => {
     app.event("comment.posted");
     assert.equal(wire.inject().get("traceparent"), parent);
@@ -31,7 +31,6 @@ test("plain events and forwarding load no OpenTelemetry modules", async () => {
 test("request scopes relay trace headers without persisting them", async () => {
   const plain = [];
   const recorded = [];
-  const wire = mtel.propagation();
   const source = { service: "comments" };
   const a = mtel.createEmitter({
     source,
@@ -84,7 +83,6 @@ test("request scopes relay trace headers without persisting them", async () => {
 });
 
 test("trace fields in baggage are independent of trace headers", () => {
-  const wire = mtel.propagation();
   const headers = {
     baggage: "spanId=app, trace_id=custom;flag, traceparent=local, tracestate=opaque",
     traceparent: parent,
@@ -97,7 +95,6 @@ test("trace fields in baggage are independent of trace headers", () => {
 });
 
 test("invalid headers don't become parents, and explicit IDs win", () => {
-  const wire = mtel.propagation();
   for (const bad of [parent + "-extra", parent.replace(parent.slice(3, 35), "0".repeat(32)), ""]) {
     wire
       .receive({ traceparent: bad, tracestate: "k=1" })
@@ -119,7 +116,6 @@ test("invalid headers don't become parents, and explicit IDs win", () => {
 
 test("future trace versions and valid vendor state pass through unchanged", () => {
   const traceparent = "01-" + parent.slice(3) + "-extension";
-  const wire = mtel.propagation();
   const relay = (tracestate) =>
     wire.receive({ traceparent, tracestate }).run(() => Object.fromEntries(wire.inject()));
   const tracestate = "a=one, ,1@vendor=two";
@@ -130,49 +126,43 @@ test("future trace versions and valid vendor state pass through unchanged", () =
 });
 
 test("injection requires room for all missing baggage members", () => {
-  const p = mtel.propagation();
   const members = Array.from({ length: 63 }, (_, i) => "k" + i + "=x");
-  p.receive({ traceparent: parent }).run(() =>
+  wire.receive({ traceparent: parent }).run(() =>
     mtel.scope({ a: "1", b: "=" }).run(() => {
       const baggage = members.join(",");
-      assert.deepEqual(Object.fromEntries(p.inject({ baggage })), { baggage, traceparent: parent });
+      assert.deepEqual(Object.fromEntries(wire.inject({ baggage })), { baggage, traceparent: parent });
       members[0] = "a=;origin=edge";
-      const full = p.inject({ baggage: members.join(",") });
+      const full = wire.inject({ baggage: members.join(",") });
       assert.equal(full.get("baggage"), members.join(",") + ", b=%3D");
-      assert.equal(p.inject(full).get("baggage"), full.get("baggage"));
+      assert.equal(wire.inject(full).get("baggage"), full.get("baggage"));
 
       const suffix = ", a=1, b=%3D";
       const prefix = "x=" + "z".repeat(8192 - 2 - suffix.length);
-      assert.equal(p.baggage(prefix), prefix + suffix);
-      assert.equal(p.baggage(prefix + "z"), prefix + "z");
+      assert.equal(wire.baggage(prefix), prefix + suffix);
+      assert.equal(wire.baggage(prefix + "z"), prefix + "z");
       mtel.scope({ c: "x".repeat(8193) }).run(() => {
-        assert.deepEqual(Object.fromEntries(p.inject()), { traceparent: parent });
+        assert.deepEqual(Object.fromEntries(wire.inject()), { traceparent: parent });
       });
     }),
   );
 });
 
 test("baggage byte and member limits apply to the combined header", () => {
-  const p = mtel.propagation();
   const full = Array.from({ length: 64 }, (_, i) => `k${i}=ok`).join(",");
-  assert.equal(Object.keys(p.extract({ Baggage: full })).length, 64);
-  assert.deepEqual(p.extract({ baggage: [full, "more=1"] }), {});
-  assert.deepEqual(p.extract({ baggage: "a=1,b=" + "中".repeat(3000) }), {});
-  assert.deepEqual(p.extract({ baggage: "valid=1,bad=%ZZ,utf=%FF" }), { valid: "1", utf: "�" });
+  assert.equal(Object.keys(wire.extract({ Baggage: full })).length, 64);
+  assert.deepEqual(wire.extract({ baggage: [full, "more=1"] }), {});
+  assert.deepEqual(wire.extract({ baggage: "a=1,b=" + "中".repeat(3000) }), {});
+  assert.deepEqual(wire.extract({ baggage: "valid=1,bad=%ZZ,utf=%FF" }), { valid: "1", utf: "�" });
   const state = "," + Array.from({ length: 32 }, (_, i) => `k${i}=${"x".repeat(20)}`).join(",");
-  p.receive({ Traceparent: parent, Tracestate: state }).run(() => {
-    assert.equal(p.inject().get("tracestate"), state);
+  wire.receive({ Traceparent: parent, Tracestate: state }).run(() => {
+    assert.equal(wire.inject().get("tracestate"), state);
   });
-  p.receive({ Traceparent: parent, traceparent: parent }).run(() => {
-    assert.equal(p.inject().has("traceparent"), false);
+  wire.receive({ Traceparent: parent, traceparent: parent }).run(() => {
+    assert.equal(wire.inject().has("traceparent"), false);
   });
 });
 
 test("propagation merges baggage once and preserves the existing values", () => {
-  const wire = mtel.propagation();
-  for (const opts of [false, ["user_id"], { keys: [] }, { traceContext: false }]) {
-    assert.throws(() => mtel.propagation(opts), TypeError);
-  }
   assert.throws(() => mtel.scope({ user_id: 7 }), TypeError);
   mtel.scope({ tenant: "local", user: "U7" }).run(() => {
     const merged = wire.inject([
@@ -185,7 +175,6 @@ test("propagation merges baggage once and preserves the existing values", () => 
 });
 
 test("baggage properties follow inherited fields only", async () => {
-  const p = mtel.propagation();
   const baggage = "post_id=P42;origin=edge;flag;tag=a%3Bb;tag=,user_id=U7;vendor=a=b";
   const fields = { post_id: "P42", user_id: "U7" };
   const rows = [];
@@ -197,50 +186,49 @@ test("baggage properties follow inherited fields only", async () => {
       },
     },
   });
-  assert.deepEqual(p.extract({ baggage }), fields);
-  await p.receive({ baggage }).run(async () => {
+  assert.deepEqual(wire.extract({ baggage }), fields);
+  await wire.receive({ baggage }).run(async () => {
     assert.deepEqual(mtel.context(), fields);
     app.event("comment.posted");
     assert.deepEqual(rows[0].context, fields);
     app.scope({ post_id: undefined, job_id: undefined }).run(() => {
       assert.deepEqual(mtel.context(), fields);
-      assert.equal(p.baggage(), baggage.replace(",", ", "));
+      assert.equal(wire.baggage(), baggage.replace(",", ", "));
       mtel.scope({ user_id: "", post_id: undefined }).run(() => {
         assert.deepEqual(mtel.context(), { post_id: "P42", user_id: "" });
-        assert.equal(p.baggage(), "post_id=P42;origin=edge;flag;tag=a%3Bb;tag=, user_id=");
+        assert.equal(wire.baggage(), "post_id=P42;origin=edge;flag;tag=a%3Bb;tag=, user_id=");
       });
     });
     await Promise.all(
       ["P42", "P43"].map((post_id) =>
         mtel.scope({ post_id }).run(async () => {
           await setImmediate();
-          assert.equal(p.baggage(), "post_id=" + post_id + ", user_id=U7;vendor=a=b");
+          assert.equal(wire.baggage(), "post_id=" + post_id + ", user_id=U7;vendor=a=b");
         }),
       ),
     );
-    p.receive({ baggage: "post_id=P9;other,extra=1;flag" }).run(() => {
-      assert.equal(p.baggage(), "extra=1;flag, " + baggage.replace(",", ", "));
+    wire.receive({ baggage: "post_id=P9;other,extra=1;flag" }).run(() => {
+      assert.equal(wire.baggage(), "extra=1;flag, " + baggage.replace(",", ", "));
     });
-    assert.equal(p.baggage("post_id=explicit;manual"), "post_id=explicit;manual, user_id=U7;vendor=a=b");
-    assert.equal(p.baggage(), baggage.replace(",", ", "));
+    assert.equal(wire.baggage("post_id=explicit;manual"), "post_id=explicit;manual, user_id=U7;vendor=a=b");
+    assert.equal(wire.baggage(), baggage.replace(",", ", "));
   });
-  assert.equal(p.baggage(), undefined);
+  assert.equal(wire.baggage(), undefined);
   const require = createRequire(import.meta.url);
   assert.equal(require.cache[require.resolve("@opentelemetry/core")], undefined);
 });
 
 test("baggage property validation and budget", () => {
-  const p = mtel.propagation();
   const raw = "a=1;old,b=2; flag ; k = v ,c=3;bad name,d=4;q=%ZZ,e=5;x=bad\nvalue";
-  p.receive({ baggage: [raw, "a=2,b=3;"] }).run(() => {
-    assert.equal(p.baggage(), "a=2, b=2;flag;k=v");
+  wire.receive({ baggage: [raw, "a=2,b=3;"] }).run(() => {
+    assert.equal(wire.baggage(), "a=2, b=2;flag;k=v");
   });
   const baggage = "a=1;v=" + "x".repeat(8192 - 6);
-  p.receive({ baggage }).run(() => {
-    assert.equal(p.baggage(), baggage);
-    assert.equal(p.baggage("b=2"), "b=2");
+  wire.receive({ baggage }).run(() => {
+    assert.equal(wire.baggage(), baggage);
+    assert.equal(wire.baggage("b=2"), "b=2");
   });
-  assert.deepEqual(p.extract({ baggage: baggage + "x" }), {});
+  assert.deepEqual(wire.extract({ baggage: baggage + "x" }), {});
 });
 
 test("a delayed field scope restores incoming headers independently of the active span and emitter", async (t) => {
@@ -248,7 +236,6 @@ test("a delayed field scope restores incoming headers independently of the activ
   const { AsyncLocalStorageContextManager } = await import("@opentelemetry/context-async-hooks");
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   t.after(() => context.disable());
-  const wire = mtel.propagation();
   const empty = mtel.scope({});
   const saved = wire
     .receive({ traceparent: parent, tracestate: "vendor=1" })

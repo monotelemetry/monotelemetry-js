@@ -1,9 +1,9 @@
 import type { SpanContext } from "@opentelemetry/api";
 import type { Flush } from "./adapters.js";
 import { context, type Fields } from "./context.js";
-import type { createEmitter } from "./emitter.js";
+import type { Emitter } from "./emitter.js";
 import type { Body, Event } from "./index.js";
-import { current, delivery, type Emitter } from "./runtime.js";
+import { current, delivery, type Emitter as Output } from "./runtime.js";
 import { suppressed, traceContext, withoutTracing, withSpanIds } from "./trace.js";
 
 type Time = readonly [number, number];
@@ -77,14 +77,14 @@ function spanBody(span: RecordedSpan) {
  * await mtel.shutdown();
  * ```
  */
-export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
+export function spanProcessor(app?: Pick<Emitter, "run">) {
   const bound = app?.run(current);
   if (bound) {
     const guard = (bound.delivery ??= { run: withoutTracing, users: 0 });
     guard.users++;
   }
   let closed = false;
-  const scopes = new WeakMap<RecordedSpan, { emitter: Emitter; context: Fields; span?: SpanContext }>();
+  const scopes = new WeakMap<RecordedSpan, { emitter: Output; context: Fields; span?: SpanContext }>();
   const pending = new Set<Flush>();
   let flushing: Promise<void> | undefined;
 

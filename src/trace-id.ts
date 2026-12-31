@@ -1,10 +1,11 @@
 import type { Event } from "./index.js";
-import { incomingTraceId } from "./propagation.js";
+import { forwarded } from "./runtime.js";
 import { prepare, Wrapper } from "./sinks.js";
 
 export abstract class ContextWrapper extends Wrapper {
   protected abstract enrich(record: Event): Event;
 
+  /** @internal */
   override [prepare](name: string) {
     const target = super[prepare](name);
     if (!target) return;
@@ -23,7 +24,8 @@ export abstract class ContextWrapper extends Wrapper {
  * const sink = new mtel.TraceIdSink(new mtel.TerminalSink());
  * const app = mtel.createEmitter({ source: {}, sink });
  * const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
- * mtel.propagation().receive({ traceparent }).run(() => app.event("file.uploaded"));
+ * import { receive } from "@monotelemetry/node/propagation";
+ * receive({ traceparent }).run(() => app.event("file.uploaded"));
  * await app.shutdown();
  * ```
  */
@@ -31,7 +33,7 @@ export class TraceIdSink extends ContextWrapper {
   protected enrich(record: Event) {
     const { context } = record;
     if (Object.hasOwn(context, "trace_id") || Object.hasOwn(context, "span_id")) return record;
-    const id = incomingTraceId();
+    const id = forwarded.getStore()?.parent.slice(3, 35);
     return id ? { ...record, context: { ...context, trace_id: id } } : record;
   }
 }

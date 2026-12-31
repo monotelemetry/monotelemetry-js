@@ -138,6 +138,7 @@ function enabled(sink: Sink, name: string): boolean {
   return sink.enabled?.(name) ?? true;
 }
 
+/** @internal */
 export const prepare = Symbol.for("@monotelemetry/node.select.v1");
 
 export function select(sink: Sink, name: string): Sink | undefined {
@@ -146,6 +147,7 @@ export function select(sink: Sink, name: string): Sink | undefined {
 }
 
 abstract class Router implements Sink {
+  /** @internal */
   abstract [prepare](name: string): Sink | undefined;
 
   /**
@@ -186,6 +188,7 @@ export abstract class Wrapper extends Router {
     runtime.children.set(this, [sink]);
   }
 
+  /** @internal */
   [prepare](name: string): Sink | undefined {
     return select(this.#sink, name);
   }
@@ -250,6 +253,7 @@ export class MultiSink extends Router {
     }
   }
 
+  /** @internal */
   [prepare](name: string): Sink | undefined {
     const selected: Sink[] = [];
     for (const sink of this.#sinks) {
@@ -315,6 +319,7 @@ export class MapSink extends Wrapper {
     return true;
   }
 
+  /** @internal */
   override [prepare]() {
     return {
       emit: (record: Event) => {
@@ -386,6 +391,7 @@ export class FilterSink extends Wrapper {
     return (this.filter.by !== "name" || this.filter.accepts(name)) && super.enabled(name);
   }
 
+  /** @internal */
   override [prepare](name: string) {
     const filter = this.filter;
     if (filter.by === "name") return filter.accepts(name) ? super[prepare](name) : undefined;

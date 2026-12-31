@@ -4,7 +4,7 @@
  */
 
 import type { Connection } from "snowflake-sdk";
-import { BatchSink, jsonArray, tableName, type SinkOptions } from "./batch.js";
+import { BatchSink, jsonArray, tableName, type DatabaseSinkOptions } from "./batch.js";
 
 const sqlText = `INSERT INTO IDENTIFIER(?) (time, name, body, source, context)
 SELECT TO_TIMESTAMP_NTZ(value:time::VARCHAR, 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"'),
@@ -29,7 +29,7 @@ export class SnowflakeSink extends BatchSink {
    * }
    * ```
    */
-  constructor(connection: Connection, { table = "events", ...options }: SinkOptions = {}) {
+  constructor(connection: Connection, { table = "events", ...options }: DatabaseSinkOptions = {}) {
     const target = tableName(table, 3);
     super(async (rows) => {
       await new Promise<void>((resolve, reject) => {

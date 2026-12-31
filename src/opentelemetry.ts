@@ -31,6 +31,7 @@ export class SpanContextSink extends ContextWrapper {
     super(sink);
   }
 
+  /** @internal */
   override [prepare](name: string) {
     const target = super[prepare](name);
     if (!target) return;

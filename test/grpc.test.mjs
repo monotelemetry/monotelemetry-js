@@ -1,3 +1,4 @@
+import * as wire from "@monotelemetry/node/propagation";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test } from "node:test";
@@ -181,7 +182,6 @@ test("responses on one channel restore the caller's scope on success and failure
       },
     },
   );
-  const wire = mtel.propagation();
   const calls = Array.from({ length: 8 }, (_, i) => {
     const id = "R" + i;
     const trace = (i + 1).toString(16).padStart(32, "0");

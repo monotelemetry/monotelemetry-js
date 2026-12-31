@@ -44,6 +44,14 @@
       "types": "./dist/grpc.d.ts",
       "default": "./dist/grpc.js"
     },
+    "./http": {
+      "types": "./dist/http.d.ts",
+      "default": "./dist/http.js"
+    },
+    "./log": {
+      "types": "./dist/log.d.ts",
+      "default": "./dist/log.js"
+    },
     "./opentelemetry": {
       "types": "./dist/opentelemetry.d.ts",
       "default": "./dist/opentelemetry.js"
@@ -53,6 +61,10 @@
       "default": "./dist/postgres.js"
     },
     "./postgres/schema.sql": "./schemas/postgres/schema.sql",
+    "./propagation": {
+      "types": "./dist/propagation.d.ts",
+      "default": "./dist/propagation.js"
+    },
     "./scopedb": {
       "types": "./dist/scopedb.d.ts",
       "default": "./dist/scopedb.js"

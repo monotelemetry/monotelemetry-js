@@ -6,7 +6,7 @@
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import type { ClickHouseClient } from "@clickhouse/client";
-import { BatchSink, tableName, type SinkOptions } from "./batch.js";
+import { BatchSink, tableName, type DatabaseSinkOptions } from "./batch.js";
 
 /** Batch event records for an existing ClickHouse table. */
 export class ClickHouseSink extends BatchSink {
@@ -26,7 +26,7 @@ export class ClickHouseSink extends BatchSink {
    * }
    * ```
    */
-  constructor(client: ClickHouseClient, { table = "events", ...options }: SinkOptions = {}) {
+  constructor(client: ClickHouseClient, { table = "events", ...options }: DatabaseSinkOptions = {}) {
     const [name, database] = tableName(table, 2).split(".").reverse();
     const target = database ? "{database:Identifier}.{table:Identifier}" : "{table:Identifier}";
     super(async (rows) => {

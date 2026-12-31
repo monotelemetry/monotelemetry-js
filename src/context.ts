@@ -1,4 +1,4 @@
-import { forwarded, runtime } from "./runtime.js";
+import { forwarded, type Remote, runtime } from "./runtime.js";
 
 /** Read-only string fields shared across related work. */
 export type Fields = Readonly<Record<string, string>>;
@@ -44,7 +44,7 @@ export function scope<T extends object>(fields: ScopeFields<T>) {
   return bind(fields, forwarded.getStore());
 }
 
-export function bind(fields: object, state: unknown, incoming?: ReadonlyMap<string, string>) {
+export function bind(fields: object, state: Remote | undefined, incoming?: ReadonlyMap<string, string>) {
   if (!fields || typeof fields !== "object" || Array.isArray(fields)) {
     throw new TypeError("Expected an object with string context values");
   }

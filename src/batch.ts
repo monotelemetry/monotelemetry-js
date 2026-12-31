@@ -2,6 +2,7 @@ import { warn } from "./diagnostics.js";
 import { currentDelivery, deliver, type Delivery, immediateEncoders } from "./runtime.js";
 import type { Event, Sink } from "./index.js";
 
+/** @inline */
 export interface QueueOptions {
   /** Maximum queued events. Defaults to 8,192. */
   maxQueueSize?: number;
@@ -17,8 +18,8 @@ export function queueLimits({ maxQueueSize = 8192, maxBufferedBytes = 16 * 1024 
   return { maxQueueSize, maxBufferedBytes };
 }
 
-/** Destination table and positive queue limits for a database sink. */
-export interface SinkOptions extends QueueOptions {
+/** @inline */
+export interface DatabaseSinkOptions extends QueueOptions {
   /** Existing destination table. Defaults to events. */
   table?: string;
 }

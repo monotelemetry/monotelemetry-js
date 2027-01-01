@@ -203,7 +203,7 @@ test("concurrent emitters isolate events, flush and shutdown", async () => {
   assert.deepEqual(await Promise.all(tasks), ["one", "two"]);
 });
 
-test("log streams use the active emitter and spans keep the one captured at start", async (t) => {
+test("spans use the emitter and context active at end", async (t) => {
   const local = [];
   const other = [];
   const worker = mtel.createEmitter({
@@ -224,7 +224,10 @@ test("log streams use the active emitter and spans keep the one captured at star
   });
   const stream = logStream();
   const provider = new TracerProvider({ spanProcessors: [spanProcessor()] });
-  t.after(() => provider.shutdown());
+  t.after(async () => {
+    await provider.shutdown();
+    await Promise.all([worker.shutdown(), audit.shutdown()]);
+  });
   const file = mtel.scope({ file_id: "F42" });
   const span = file.run(() =>
     worker.run(() => {
@@ -233,21 +236,30 @@ test("log streams use the active emitter and spans keep the one captured at star
       return provider.getTracer("files").startSpan("index");
     }),
   );
-  audit.run(() => {
-    span.addEvent("indexed");
-    span.end();
-  });
+  span.addEvent("indexed");
+  await audit.run(() =>
+    mtel.scope({ user_id: "U7" }).run(async () => {
+      await Promise.resolve();
+      span.end();
+      assert.deepEqual(mtel.context(), { user_id: "U7" });
+    }),
+  );
   assert.deepEqual(
     local.map((r) => r.name),
-    ["log", "span", "indexed"],
+    ["log"],
   );
-  assert.ok(local.every((r) => r.context.file_id === "F42"));
+  assert.equal(local[0].context.file_id, "F42");
+  const { traceId, spanId } = span.spanContext();
+  for (const record of other.slice(1)) {
+    assert.equal(record.source.service, "audit");
+    assert.deepEqual(record.context, { user_id: "U7", trace_id: traceId, span_id: spanId });
+  }
   for (const record of [...local, ...other]) {
     assert.deepEqual(Object.keys(record), ["time", "name", "body", "source", "context"]);
   }
   assert.deepEqual(
     other.map((r) => r.name),
-    ["log"],
+    ["log", "span", "indexed"],
   );
 });
 

@@ -143,3 +143,32 @@ test("only wrapped sinks correlate unsampled work, independently of span process
     }),
   );
 });
+
+test("span completion uses the default at end and ignores spans emitted by the sink", async (t) => {
+  const provider = new TracerProvider({ spanProcessors: [spanProcessor()] });
+  const tracer = provider.getTracer("jobs");
+  const events = [];
+  const sink = {
+    emit(event) {
+      events.push([event.source.service, event.body.span_name]);
+      tracer.startSpan("write").end();
+    },
+  };
+  const worker = mtel.createEmitter({ source: { service: "worker" }, sink });
+  t.after(async () => {
+    await provider.shutdown();
+    await worker.shutdown();
+    await mtel.shutdown();
+  });
+  const first = tracer.startSpan("first");
+  const unbound = worker.run(() => tracer.startSpan("unbound"));
+  const fallback = worker.run(() => tracer.startSpan("fallback"));
+  unbound.end();
+  mtel.init("default", sink);
+  first.end();
+  fallback.end();
+  assert.deepEqual(events, [
+    ["default", "first"],
+    ["default", "fallback"],
+  ]);
+});

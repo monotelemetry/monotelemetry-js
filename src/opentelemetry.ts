@@ -12,7 +12,7 @@ import { delivery } from "./runtime.js";
 import { prepare, Wrapper } from "./sinks.js";
 import { traceContext, tracingSuppressed, withoutTracing, withSpanIds } from "./trace.js";
 
-export { spanProcessor } from "./spans.js";
+export { type SpanProcessor, spanProcessor } from "./spans.js";
 
 /** Fill missing context.trace_id and context.span_id unless either conflicts with the active span. */
 export class SpanContextSink extends Wrapper {

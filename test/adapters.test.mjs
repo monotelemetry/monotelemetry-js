@@ -178,7 +178,7 @@ test("a queued failure and its Pino log keep the submitting request, not the cal
   ]);
 });
 
-test("a shared span processor flushes each originating emitter across scope changes", async (t) => {
+test("a shared span processor flushes the emitters used at span end", async (t) => {
   const { logs, endpoint } = await collector(t);
   const output = collectorSink(t, endpoint);
   const worker = mtel.createEmitter({ source: { service: "worker" }, sink: output.sink });
@@ -186,7 +186,7 @@ test("a shared span processor flushes each originating emitter across scope chan
   const provider = new TracerProvider({ spanProcessors: [spanProcessor()] });
   const tracer = provider.getTracer("files");
   const span = worker.run(() => tracer.startSpan("index"));
-  audit.run(() => tracer.startSpan("check").end());
+  worker.run(() => tracer.startSpan("check").end());
   await provider.forceFlush();
   await output.flush();
   assert.deepEqual(
@@ -367,7 +367,7 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
     assert.equal(events[name].spanId, spanId);
     assert.equal(events[name].flags, traceFlags);
     assert.deepEqual(fields(name, "context"), {
-      comment_id: "C9",
+      comment_id: name === "review.started" ? "C10" : "C9",
     });
   }
   const spans = logs.filter((log) => log.eventName === "span");
@@ -383,7 +383,7 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
   const childAttrs = attributes(spans[1]);
   assert.equal(childAttrs["body.duration_s"].doubleValue, 2.787654321);
   assert.equal(attributes(childAttrs["body.attributes"].kvlistValue)["body.duration_s"].intValue, 42);
-  assert.equal(records[1].context.comment_id, "C9");
+  assert.equal(records[1].context.comment_id, "C10");
   assert.deepEqual(fields("span", "context"), {
     comment_id: "C10",
   });

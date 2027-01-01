@@ -91,7 +91,64 @@ test("a local emitter follows async work and restores the enclosing emitter", as
   ]);
 });
 
-test("emitter scopes save the current IDs and route later work to the chosen emitter", async (t) => {
+test("reusing a scope inherits each caller's fields, trace and emitter at run time", async (t) => {
+  const events = [];
+  function app(service) {
+    const emitter = mtel.createEmitter({
+      source: { service },
+      sink: {
+        emit(row) {
+          events.push([row.context.project_id, row.name, row.source.service, row.context.file_id]);
+        },
+      },
+    });
+    t.after(() => emitter.shutdown());
+    return emitter;
+  }
+  const indexer = app("indexer");
+  const fields = { file_id: "F42", project_id: undefined };
+  const [file, routed] = indexer
+    .scope({ project_id: "initial" })
+    .run(() => [mtel.scope(fields), indexer.scope(fields)]);
+  fields.file_id = "F99";
+
+  await Promise.all(
+    ["A", "B"].map((id) => {
+      const traceparent = "00-" + id.toLowerCase().repeat(32) + "-" + "1".repeat(16) + "-01";
+      const baggage = `file_id=old;flag, project_id=${id};tag`;
+      return app(id).run(() =>
+        wire.receive({ baggage, traceparent }).run(async () => {
+          for (const [name, scope] of [
+            ["local", file],
+            ["routed", routed],
+          ]) {
+            await scope.run(async () => {
+              await setImmediate();
+              assert.equal(wire.inject().get("traceparent"), traceparent);
+              assert.equal(wire.inject().get("baggage"), `file_id=F42, project_id=${id};tag`);
+              mtel.event(name);
+            });
+          }
+          assert.equal(wire.inject().get("baggage"), baggage);
+          mtel.event("resumed");
+        }),
+      );
+    }),
+  );
+
+  for (const id of ["A", "B"]) {
+    assert.deepEqual(
+      events.filter(([project]) => project === id),
+      [
+        [id, "local", id, "F42"],
+        [id, "routed", "indexer", "F42"],
+        [id, "resumed", id, "old"],
+      ],
+    );
+  }
+});
+
+test("snapshots retain baggage properties and the selected emitter after a rejected callback", async (t) => {
   const records = [];
   const sink = {
     emit(row) {
@@ -105,7 +162,10 @@ test("emitter scopes save the current IDs and route later work to the chosen emi
 
   const fields = { file_id: "F42" };
   const incoming = wire.receive({ baggage: "project_id=P7;tag,file_id=F1;old" });
-  const [original, updated] = incoming.run(() => [worker.scope(), worker.scope(fields)]);
+  const [original, updated] = incoming.run(() => [
+    worker.run(mtel.snapshot),
+    worker.scope(fields).run(mtel.snapshot),
+  ]);
   fields.file_id = "F99";
 
   await caller.scope({ request_id: "R9" }).run(async () => {
@@ -134,7 +194,7 @@ test("emitter scopes save the current IDs and route later work to the chosen emi
   ]);
 });
 
-test("queued scopes restore only MonoTelemetry state and keep the worker isolated", async (t) => {
+test("queued snapshots restore only MonoTelemetry state and keep the worker isolated", async (t) => {
   const records = [];
   const request = new AsyncLocalStorage();
   const sink = {
@@ -146,9 +206,11 @@ test("queued scopes restore only MonoTelemetry state and keep the worker isolate
   const indexer = mtel.createEmitter({ source: { service: "indexer" }, sink });
   t.after(() => uploader.shutdown());
   t.after(() => indexer.shutdown());
-  const background = mtel.scope();
+  const background = mtel.snapshot();
   const [file, saved] = request.run("request", () =>
-    uploader.scope({ project_id: "P7" }).run(() => [mtel.scope({ file_id: "F42" }), mtel.scope()]),
+    uploader
+      .scope({ project_id: "P7" })
+      .run(() => [mtel.scope({ file_id: "F42" }).run(mtel.snapshot), mtel.snapshot()]),
   );
   await request.run("worker", () =>
     indexer.scope({ project_id: "P8" }).run(async () => {
@@ -410,6 +472,8 @@ test("a local emitter requires a sink and leaves service unset unless supplied",
 
 test("only string values can be bound to a scope", async () => {
   const app = mtel.createEmitter({ source: {}, sink: new mtel.TerminalSink() });
+  assert.throws(() => mtel.scope(), TypeError);
+  assert.throws(() => app.scope(), TypeError);
   for (const invalid of [null, 42, false, [], { key: 42 }, { key: false }]) {
     assert.throws(() => mtel.scope(invalid), TypeError);
     assert.throws(() => app.scope(invalid), TypeError);

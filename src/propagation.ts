@@ -6,7 +6,7 @@
 import type { IncomingHttpHeaders } from "node:http";
 import { unescape as decodeValue } from "node:querystring";
 import { toUSVString } from "node:util";
-import { bind, context, metadata, type Fields, type Scope } from "./context.js";
+import { capture, context, metadata, type Fields, type Scope } from "./context.js";
 import { forwarded, type Remote } from "./runtime.js";
 
 /** @inline */
@@ -153,7 +153,7 @@ export function inject(initial?: Initial): Headers {
  * ```
  */
 export function receive(headers: Carrier): Scope {
-  const annotations = new Map<string, string>();
-  const fields = decode(headers, annotations);
-  return bind(fields, remoteFrom(headers), annotations);
+  const annotations = new Map(metadata());
+  const fields = Object.freeze({ ...context(), ...decode(headers, annotations) });
+  return capture(fields, remoteFrom(headers), annotations.size ? annotations : undefined);
 }

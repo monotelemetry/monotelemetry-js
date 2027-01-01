@@ -26,10 +26,10 @@ export function metadata() {
   return active.getStore()?.metadata;
 }
 
-/** A snapshot of MonoTelemetry fields, incoming trace headers and the local emitter. */
+/** A callback scope created by scope(), snapshot() or a transport adapter. */
 export interface Scope {
   /**
-   * Run work with the captured context. Async work started inside inherits it.
+   * Run work in this scope. Async work started inside inherits it.
    *
    * @example
    * ```ts
@@ -43,42 +43,64 @@ export interface Scope {
 }
 
 /**
- * Save the active scope, optionally adding or replacing fields. Without a local emitter, the
- * saved scope uses the process default when it runs. Other async context stays with the caller.
+ * Copy the supplied fields. Each run adds them to the IDs active when the callback
+ * starts and keeps its emitter and trace headers. Undefined values leave inherited IDs intact.
  *
  * @example
  * ```ts
  * import * as mtel from "@monotelemetry/node";
  * const file = mtel.scope({ file_id: "F42" });
- * file.run(() => console.log(mtel.context()));
+ * mtel.scope({ project_id: "P7" }).run(() => file.run(() => console.log(mtel.context())));
  * ```
  */
-export function scope<T extends object | undefined>(...args: [] | [fields: Fields<T>]): Scope {
-  const [fields = {}] = args;
-  return bind(fields, forwarded.getStore());
-}
-
-export function bind(
-  fields: object,
-  state: Remote | undefined,
-  incoming?: ReadonlyMap<string, string>,
-): Scope {
-  const emitter = runtime.local.getStore();
-  if (!fields || typeof fields !== "object" || Array.isArray(fields)) {
+export function scope<T extends object | undefined>(fields: Fields<T>): Scope {
+  if (!arguments.length) throw new TypeError("scope() requires fields");
+  const input = fields === undefined ? empty : fields;
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new TypeError("Expected an object with string context values");
   }
-  const entries = Object.entries(fields).filter(([key, value]) => key !== "" && value !== undefined);
-  const inherited = metadata();
-  const annotations = inherited?.size || incoming?.size ? new Map(inherited) : undefined;
-  for (const [key, value] of entries) {
+  const patch: Record<string, string> = Object.create(null);
+  for (const [key, value] of Object.entries(input)) {
+    if (key === "" || value === undefined) continue;
     if (typeof value !== "string") throw new TypeError("Context values must be strings");
-    annotations?.delete(key);
+    patch[key] = value;
   }
-  if (incoming) {
-    for (const [key, value] of incoming) annotations?.set(key, value);
-  }
-  const copy = { ...context(), ...Object.fromEntries(entries) };
-  const values = { fields: Object.freeze(copy), metadata: annotations };
+  return {
+    run<T>(work: () => T): T {
+      const inherited = metadata();
+      const annotations = inherited?.size ? new Map(inherited) : undefined;
+      if (annotations) {
+        for (const key of Object.keys(patch)) annotations.delete(key);
+      }
+      const fields = Object.freeze({ ...context(), ...patch });
+      return active.run({ fields, metadata: annotations }, work);
+    },
+  };
+}
+
+/**
+ * Save the active IDs, incoming trace headers and local emitter for later work.
+ * Without a local emitter, each run uses the process default at that time.
+ * Other async context stays with the caller.
+ *
+ * @example
+ * ```ts
+ * import * as mtel from "@monotelemetry/node";
+ * const job = mtel.scope({ file_id: "F42" }).run(mtel.snapshot);
+ * job.run(() => console.log(mtel.context().file_id));
+ * ```
+ */
+export function snapshot(): Scope {
+  return capture(context(), forwarded.getStore(), metadata());
+}
+
+export function capture(
+  fields: Fields,
+  state: Remote | undefined,
+  metadata?: ReadonlyMap<string, string>,
+): Scope {
+  const emitter = runtime.local.getStore();
+  const values = { fields, metadata };
   return {
     run<T>(work: () => T): T {
       return runtime.local.run(emitter, () => forwarded.run(state, () => active.run(values, work)));

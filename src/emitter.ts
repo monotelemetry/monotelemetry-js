@@ -167,7 +167,7 @@ export interface Emitter {
    */
   run<T>(work: () => T): T;
   /**
-   * Capture this emitter and the current context, optionally adding or replacing fields.
+   * Select this emitter and add the supplied fields to the IDs active at each run.
    *
    * @example
    * ```ts
@@ -181,7 +181,7 @@ export interface Emitter {
    * await app.shutdown();
    * ```
    */
-  scope<F extends object | undefined>(...args: [] | [fields: Fields<F>]): Scope;
+  scope<F extends object | undefined>(fields: Fields<F>): Scope;
   /**
    * Wait for this emitter’s pending writes and keep it open.
    *
@@ -225,8 +225,13 @@ function handle(app: Output): Emitter {
     run<T>(work: () => T): T {
       return runtime.local.run(app, work);
     },
-    scope<F extends object | undefined>(...args: [] | [fields: Fields<F>]) {
-      return runtime.local.run(app, () => scope<F>(...args));
+    scope<F extends object | undefined>(...args: [fields: Fields<F>]) {
+      const local = scope<F>(...args);
+      return {
+        run<T>(work: () => T): T {
+          return runtime.local.run(app, () => local.run(work));
+        },
+      };
     },
     flush: app.flush,
     shutdown: app.shutdown,

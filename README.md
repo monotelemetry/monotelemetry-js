@@ -31,11 +31,11 @@ Run `node main.mjs`. Look for `file.uploaded` and `file.indexed` in the terminal
 
 - **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `pages`.
 - **Source** describes where the event came from. The emitter supplies `service`. The terminal hides source fields by default.
-- **Context** carries the IDs shared by both events. `mtel.scope(...)` captures the current IDs and overlays your fields. `run` activates them for the callback and the async work it starts.
+- **Context** carries the IDs shared by both events. `mtel.scope(fields)` copies the supplied fields. Each `run` adds them to the IDs active when the callback starts.
 
 ## Carry IDs into asynchronous work
 
-Promises and timers started inside `run` inherit the captured IDs. Await the returned promise before shutting down.
+Promises and timers started inside `run` inherit the callback’s IDs. Await the returned promise before shutting down.
 
 Replace `main.mjs` with this example.
 
@@ -60,6 +60,8 @@ await mtel.shutdown();
 ```
 
 Run `node main.mjs` again. Both events should still carry `project_id="P7"` and `file_id="F42"`.
+
+For an [in-process queue](https://monotelemetry.io/docs/sdk/nodejs#in-process-queues), call `const job = mtel.snapshot()` when you enqueue the work and `job.run(index)` when the worker picks it up. To add file IDs and capture the result in one step, use `const job = file.run(mtel.snapshot)`.
 
 ## Choose a destination
 

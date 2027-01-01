@@ -19,7 +19,7 @@ const worker = mtel.createEmitter({
   },
 });
 const queue: Array<() => Promise<void>> = [];
-const background: mtel.Scope = mtel.scope();
+const background: mtel.Scope = mtel.snapshot();
 async function drain() {
   for (const job of queue) await job();
   worker.event("worker.idle");

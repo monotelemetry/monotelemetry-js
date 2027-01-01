@@ -236,12 +236,12 @@ test("baggage property validation and budget", () => {
   assert.deepEqual(wire.receive({ baggage: baggage + "x" }).run(mtel.context), {});
 });
 
-test("a saved scope restores its incoming headers and emitter without changing the active span", async (t) => {
+test("a snapshot restores its incoming headers and emitter without changing the active span", async (t) => {
   const { context, ROOT_CONTEXT, trace } = await import("@opentelemetry/api");
   const { AsyncLocalStorageContextManager } = await import("@opentelemetry/context-async-hooks");
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   t.after(() => context.disable());
-  const empty = mtel.scope({});
+  const empty = mtel.snapshot();
   const plain = [];
   const otel = await import("@monotelemetry/node/opentelemetry");
   const traced = [];
@@ -285,7 +285,7 @@ test("a saved scope restores its incoming headers and emitter without changing t
   t.after(() => app.shutdown());
   const saved = wire
     .receive({ traceparent: parent, tracestate: "vendor=1" })
-    .run(() => app.scope({ post_id: "P42" }));
+    .run(() => app.scope({ post_id: "P42" }).run(mtel.snapshot));
   const span = { traceId: "a".repeat(32), spanId: "b".repeat(16), traceFlags: 1 };
   const outer = parent.replace("4bf9", "5555");
   await context.with(trace.setSpanContext(ROOT_CONTEXT, span), () =>

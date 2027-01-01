@@ -11,7 +11,7 @@ import {
   type Interceptor,
   type ServerInterceptor,
 } from "@grpc/grpc-js";
-import { scope } from "./context.js";
+import { snapshot } from "./context.js";
 import { inject, receive } from "./propagation.js";
 
 /**
@@ -66,7 +66,7 @@ export function serverInterceptor(): ServerInterceptor {
   if (arguments.length) throw new TypeError("The interceptor takes no options");
   class IncomingCall extends ServerInterceptingCall {
     override start(listener: Parameters<ServerInterceptingCall["start"]>[0]) {
-      let incoming = scope();
+      let incoming = snapshot();
       super.start({
         onReceiveMetadata(metadata) {
           incoming = receive({

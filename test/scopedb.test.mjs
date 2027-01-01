@@ -90,11 +90,11 @@ test("OTel correlates spans from 1.9 instrumentation and skips database and coll
   );
   assert.deepEqual(
     records.map((r) => r.traceId),
-    [ids.traceId, ids.traceId, undefined],
+    [ids.traceId, undefined, undefined],
   );
   assert.deepEqual(
     records.map((r) => r.spanId),
-    [ids.spanId, ids.spanId, undefined],
+    [ids.spanId, undefined, undefined],
   );
   assert.deepEqual(requests, [true, true]);
 });

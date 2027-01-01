@@ -142,7 +142,9 @@ export function inject(initial?: Initial): Headers {
 }
 
 /**
- * Capture missing baggage fields and forwarding state. Call run to bind them for this work.
+ * Save the current IDs and local emitter when receive is called. Baggage fills missing IDs.
+ * Each run restores this snapshot with the incoming trace headers. Missing or invalid
+ * traceparent clears the forwarded trace.
  *
  * @example
  * ```ts

@@ -4,7 +4,7 @@
  */
 
 import { isDeepStrictEqual } from "node:util";
-import { type Context, ROOT_CONTEXT, trace } from "@opentelemetry/api";
+import { type Context, ROOT_CONTEXT, type SpanContext, trace } from "@opentelemetry/api";
 import type { Resource } from "@opentelemetry/resources";
 import { levelNames } from "./adapters.js";
 import type { Body, Event, Sink, Source, Value } from "./index.js";
@@ -38,7 +38,7 @@ export class SpanContextSink extends Wrapper {
   }
 
   #enrich(record: Event) {
-    if (spanSummary(record) || typeof record.source.trace_flags === "number") return record;
+    if (spanSummary(record)) return record;
     const span = traceContext();
     if (!span) return record;
     const context = withSpanIds(record.context, span);
@@ -152,7 +152,10 @@ function resourceAttributes(source: Source, detected?: Body) {
   return fields;
 }
 
-/** Export MonoTelemetry events as OpenTelemetry logs. */
+/**
+ * Export MonoTelemetry events as OpenTelemetry logs. A valid pair of context IDs takes precedence
+ * over the active span. Partial or invalid IDs stay as attributes without a trace link.
+ */
 export class OpenTelemetrySink implements Sink {
   private resource?: Resource;
 
@@ -248,10 +251,10 @@ export class OpenTelemetrySink implements Sink {
        * ```
        */
       emit(record: Event) {
-        const captured = spanSummary(record) || typeof record.source.trace_flags === "number";
-        const detected = captured && object(record.source.resource) ? record.source.resource : undefined;
+        const summary = spanSummary(record);
+        const detected = summary && object(record.source.resource) ? record.source.resource : undefined;
         const schemaUrl =
-          captured && typeof record.source.resource_schema_url === "string"
+          summary && typeof record.source.resource_schema_url === "string"
             ? record.source.resource_schema_url
             : undefined;
         const attributes = resourceAttributes(record.source, detected);
@@ -290,23 +293,31 @@ export class OpenTelemetrySink implements Sink {
   emit(record: Event) {
     if (tracingSuppressed()) return;
     const summary = spanSummary(record);
-    const event = !summary && typeof record.source.trace_flags === "number";
-    const captured = summary || event;
     const local = { ...record.source };
-    const flags = summary ? record.body.trace_flags : local.trace_flags;
+    const body = { ...record.body };
     const { trace_id: traceId, span_id: spanId } = record.context;
-    const span = !captured
-      ? traceContext()
-      : typeof flags === "number" && traceId && spanId
-        ? traceContext({ traceId, spanId, traceFlags: flags })
-        : undefined;
-    if (event && span) delete local.trace_flags;
+    const active = summary ? undefined : traceContext();
+    let span: SpanContext | undefined;
+    if (traceId === undefined && spanId === undefined) {
+      span = active;
+    } else if (
+      typeof traceId === "string" &&
+      typeof spanId === "string" &&
+      /^[0-9a-f]{32}$/.test(traceId) &&
+      /^[0-9a-f]{16}$/.test(spanId)
+    ) {
+      const matching = active?.traceId === traceId && active.spanId === spanId;
+      const flags = summary ? body.trace_flags : undefined;
+      const valid = typeof flags === "number" && Number.isInteger(flags) && flags >= 0 && flags <= 255;
+      span = matching ? active : traceContext({ traceId, spanId, traceFlags: valid ? flags : 0 });
+      if (span && valid) delete body.trace_flags;
+    }
     const component = local.component;
     const useComponent =
-      captured || Object.hasOwn(record.body, "level") || Object.hasOwn(record.body, "message");
+      summary || Object.hasOwn(record.body, "level") || Object.hasOwn(record.body, "message");
     const scopeName = useComponent && typeof component === "string" && component ? component : undefined;
     const scope =
-      captured && scopeName
+      summary && scopeName
         ? {
             name: scopeName,
             version: typeof local.scope_version === "string" ? local.scope_version : undefined,
@@ -320,8 +331,8 @@ export class OpenTelemetrySink implements Sink {
     const logger = this.provider.getLogger(scopeName ?? "monotelemetry", scope?.version, scope);
     const ctx = span ? trace.setSpanContext(ROOT_CONTEXT, span) : ROOT_CONTEXT;
     if (this.resource) {
-      if (captured && object(local.resource)) delete local.resource;
-      if (captured && typeof local.resource_schema_url === "string") delete local.resource_schema_url;
+      if (summary && object(local.resource)) delete local.resource;
+      if (summary && typeof local.resource_schema_url === "string") delete local.resource_schema_url;
       for (const [key, name] of resourceNames) {
         const value = this.resource.attributes[name];
         if (value === undefined) continue;
@@ -329,34 +340,27 @@ export class OpenTelemetrySink implements Sink {
         if (resourceValue(name, local[key]) === value) delete local[key];
       }
     }
-    const body = { ...record.body };
     const context = { ...record.context };
     if (span && context.trace_id === span.traceId) delete context.trace_id;
     if (span && context.span_id === span.spanId) delete context.span_id;
     if (scopeName && local.component === scopeName) delete local.component;
     const fields: Record<string, Value> = Object.create(null);
     const log = logFields(body);
-    const key = local.error_field;
-    const error = (key === "error" || key === "err") && Object.hasOwn(body, key) ? body[key] : undefined;
-    if (key === "error" || key === "err") delete local.error_field;
-    if (typeof key === "string" && error && typeof error === "object" && !Array.isArray(error)) {
+    for (const key of ["error", "err"]) {
+      const error = body[key];
+      if (!error || typeof error !== "object" || Array.isArray(error)) continue;
       const { name, message, stack, ...rest } = error as Record<string, Value>;
-      if (typeof name === "string") fields["exception.type"] = name;
-      else if (name !== undefined) rest.name = name;
-      if (typeof message === "string") fields["exception.message"] = message;
-      else if (message !== undefined) rest.message = message;
-      if (typeof stack === "string") fields["exception.stacktrace"] = stack;
-      else if (stack !== undefined) rest.stack = stack;
+      if (typeof name !== "string" || typeof message !== "string" || typeof stack !== "string") continue;
+      fields["exception.type"] = name;
+      fields["exception.message"] = message;
+      fields["exception.stacktrace"] = stack;
       if (Object.keys(rest).length) body[key] = rest;
       else delete body[key];
+      break;
     }
     const nested = body.attributes;
-    if (event || (summary && nested && typeof nested === "object" && !Array.isArray(nested))) {
-      if (event && typeof local.dropped_attributes_count === "number") {
-        fields.dropped_attributes_count = local.dropped_attributes_count;
-        delete local.dropped_attributes_count;
-      }
-      const attributes = event ? body : { ...(nested as Body) };
+    if (summary && object(nested)) {
+      const attributes = { ...nested };
       for (const [key, value] of Object.entries(attributes)) {
         if (
           !key ||
@@ -364,7 +368,7 @@ export class OpenTelemetrySink implements Sink {
           key === "body" ||
           key === "context" ||
           key === "body.attributes" ||
-          (!event && key.startsWith("body.") && Object.hasOwn(body, key.slice(5))) ||
+          (key.startsWith("body.") && Object.hasOwn(body, key.slice(5))) ||
           (key.startsWith("source.") && Object.hasOwn(local, key.slice(7))) ||
           (key.startsWith("context.") && Object.hasOwn(record.context, key.slice(8))) ||
           Object.hasOwn(fields, key)
@@ -373,11 +377,8 @@ export class OpenTelemetrySink implements Sink {
         fields[key] = value;
         delete attributes[key];
       }
-      if (!event) {
-        if (Object.keys(attributes).length) body.attributes = attributes;
-        else delete body.attributes;
-        if (span && body.trace_flags === span.traceFlags) delete body.trace_flags;
-      }
+      if (Object.keys(attributes).length) body.attributes = attributes;
+      else delete body.attributes;
     }
     const location = typeof local.code_location === "string" && local.code_location.match(/^(.+):(\d+)$/);
     if (location) {

@@ -11,7 +11,7 @@ import { AlwaysOffSampler, TracerProvider } from "@opentelemetry/sdk-trace";
 import * as mtel from "@monotelemetry/node";
 import { SpanContextSink, spanProcessor } from "@monotelemetry/node/opentelemetry";
 
-test("OTLP captures the active OpenTelemetry span at emission and keeps domain IDs independent", async (t) => {
+test("OTLP captures the active span at emission unless the event supplies its own IDs", async (t) => {
   const manager = new AsyncLocalStorageContextManager().enable();
   context.setGlobalContextManager(manager);
   const provider = new TracerProvider({ spanProcessors: [] });
@@ -35,10 +35,13 @@ test("OTLP captures the active OpenTelemetry span at emission and keeps domain I
     source: { service: "comments" },
     sink: output.sink,
   });
-  const ids = { trace_id: "a".repeat(32), span_id: "b".repeat(16), trace_flags: "01" };
+  const ids = { tenant: "T7", trace_flags: "01" };
+  const pair = { trace_id: "a".repeat(32), span_id: "b".repeat(16) };
   const expected = new Map();
   await mtel.scope(ids).run(async () => {
     sdk.event("no.span");
+    expected.set("recorded", { traceId: pair.trace_id, spanId: pair.span_id, flags: 0 });
+    mtel.scope(pair).run(() => sdk.event("recorded"));
     await Promise.all(
       ["first", "second"].map((name) =>
         tracer.startActiveSpan(name, async (span) => {
@@ -74,6 +77,7 @@ test("OTLP captures the active OpenTelemetry span at emission and keeps domain I
     "invalid.flags",
     "invalid.span",
     "no.span",
+    "recorded",
     "remote",
     "second",
   ]);

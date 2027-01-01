@@ -365,7 +365,7 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
   for (const name of ["comment.posted", "review.queued", "review.started"]) {
     assert.equal(events[name].traceId, traceId);
     assert.equal(events[name].spanId, spanId);
-    assert.equal(events[name].flags, traceFlags);
+    assert.equal(events[name].flags ?? 0, name === "review.started" ? 0 : traceFlags);
     assert.deepEqual(fields(name, "context"), {
       comment_id: name === "review.started" ? "C10" : "C9",
     });
@@ -431,9 +431,8 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
   assert.deepEqual(events["review.queued"].body, { stringValue: "pending review" });
   assert.equal(events["review.queued"].severityNumber, 13);
   assert.equal(events["review.queued"].severityText, "warn");
-  assert.deepEqual(fields("review.started", "source"), {});
-  assert.deepEqual(fields("review.started", "body"), {});
-  assert.equal(attributes(events["review.started"]).mentions.intValue, 2);
+  assert.equal(Object.hasOwn(records[2].source, "trace_flags"), false);
+  assert.deepEqual(fields("review.started", "body"), { mentions: 2 });
   assert.equal(events["review.started"].timeUnixNano, "1700000000123456789");
   assert.equal(events["log"].traceId, undefined);
   assert.deepEqual(fields("log", "context"), {});
@@ -509,7 +508,7 @@ test("direct events, Pino and Winston share level and message fields", async (t)
   ];
   const ids = { traceId: "domain", spanId: "custom", trace_id: "tenant", span_id: "order" };
   const fields = { level: "error", msg: "pino field", message: "winston field" };
-  const span = mtel.scope(ids).run(() =>
+  mtel.scope(ids).run(() =>
     provider.getTracer("pino").startActiveSpan("log", { attributes: fields }, (active) => {
       for (const [level] of pinoLevels) logger[level]("pino " + level);
       for (const [level, , logger = win] of winstonLevels) {
@@ -528,9 +527,8 @@ test("direct events, Pino and Winston share level and message fields", async (t)
   for (const [i, log] of logs.entries()) {
     assert.deepEqual(Object.keys(records[i]).sort(), ["body", "context", "name", "source", "time"]);
     assert.deepEqual(records[i].context, ids);
-    const captured = i >= logs.length - 2;
-    assert.equal(log.traceId, captured ? undefined : span.traceId);
-    assert.equal(log.spanId, captured ? undefined : span.spanId);
+    assert.equal(log.traceId, undefined);
+    assert.equal(log.spanId, undefined);
     const values = groupFields(attributes(log), "context");
     assert.deepEqual(
       Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value.stringValue])),
@@ -572,7 +570,7 @@ test("direct events, Pino and Winston share level and message fields", async (t)
   assert.equal(spanEvent.eventName, "log");
   assert.equal(spanEvent.severityNumber, 17);
   assert.equal(spanEvent.severityText, "error");
-  assert.equal(attributes(spanEvent).msg.stringValue, "pino field");
+  assert.equal(attributes(spanEvent)["body.msg"].stringValue, "pino field");
   assert.equal(attributes(plain[0]).level.stringValue, "error");
   assert.equal(attributes(plain[0]).message.stringValue, "winston field");
   const domain = byMessage("saved");
@@ -704,7 +702,6 @@ test("captured logs share field paths before and after OTLP projection", async (
   await output.flush();
   assert.equal(logs.length, 6);
   assert.deepEqual(records[0].source, {
-    error_field: "err",
     service: "files",
     component: "store",
     service_instance_id: "worker-7",
@@ -788,7 +785,12 @@ test("native events, Winston and Pino retain structured causes through OTLP", as
   assert.equal(records[0].body.error.cause.cause, "empty");
   assert.equal(logs.length, 3);
   for (const log of logs) {
-    const body = attributes(log)["body.error"].kvlistValue;
+    const attrs = attributes(log);
+    assert.equal(attrs["exception.type"].stringValue, error.name);
+    assert.equal(attrs["exception.message"].stringValue, error.message);
+    assert.equal(attrs["exception.stacktrace"].stringValue, error.stack);
+    const body = attrs["body.error"].kvlistValue;
+    assert.deepEqual(Object.keys(attributes(body)), ["cause"]);
     const inner = attributes(attributes(body).cause.kvlistValue);
     assert.equal(inner.name.stringValue, "TypeError");
     assert.equal(inner.message.stringValue, "invalid path");
@@ -1008,7 +1010,8 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
   );
   await provider.forceFlush();
   await output.flush();
-  assert.equal(groups.length, 1);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[1].scopeLogs[0].scope.name, "monotelemetry");
   assert.equal(groups[0].schemaUrl, "https://example.org/resource");
   assert.deepEqual(attributes(groups[0].resource), {
     "service.name": { stringValue: "detected" },
@@ -1032,16 +1035,16 @@ test("recorded spans preserve OTLP resource, scope, links, original attributes a
     });
   }
   const ex = attributes(logs[1]);
-  assert.equal(ex["exception.type"].stringValue, error.name);
-  assert.equal(ex["exception.stacktrace"].stringValue, error.stack);
+  assert.equal(ex["body.exception.type"].stringValue, error.name);
+  assert.equal(ex["body.exception.stacktrace"].stringValue, error.stack);
   assert.equal(ex["error.type"], undefined);
   const event = attributes(logs[2]);
-  assert.equal(event["http.response.status_code"].intValue, 403);
-  assert.equal(event["error.type"].stringValue, "unauthorized");
-  assert.deepEqual(event.ids.arrayValue.values, [{ intValue: 1 }, { intValue: 2 }]);
+  assert.equal(event["body.http.response.status_code"].intValue, 403);
+  assert.equal(event["body.error.type"].stringValue, "unauthorized");
+  assert.deepEqual(event["body.ids"].arrayValue.values, [{ intValue: 1 }, { intValue: 2 }]);
   assert.deepEqual(event["body.body"], { stringValue: "inside" });
   assert.equal(records[2].body.body, "inside");
-  assert.equal(event.dropped_attributes_count.intValue, 1);
+  assert.equal(event["source.dropped_attributes_count"].intValue, 1);
   const spanAttrs = attributes(logs[0]);
   assert.equal(spanAttrs["db.operation.name"].stringValue, "SELECT");
   assert.equal(spanAttrs["error.type"].stringValue, "denied");
@@ -1169,6 +1172,31 @@ test("piped Pino logs survive coalesced lines, partial UTF-8 and changes of scop
   );
 });
 
+test("recorded IDs win as a pair and source.trace_flags is ordinary data", async (t) => {
+  context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  t.after(() => context.disable());
+  const logs = [];
+  const sink = new OpenTelemetrySink({ getLogger: () => ({ emit: (row) => logs.push(row) }) });
+  const app = mtel.createEmitter({ source: { trace_flags: 3 }, sink });
+  const active = { traceId: "1".repeat(32), spanId: "2".repeat(16), traceFlags: 1 };
+  const pair = { trace_id: "a".repeat(32), span_id: "b".repeat(16) };
+  context.with(trace.setSpanContext(context.active(), active), () => {
+    for (const fields of [pair, { trace_id: active.traceId }, { ...pair, span_id: "0".repeat(16) }, {}]) {
+      mtel.scope(fields).run(() => app.event("read", { rows: 4 }));
+    }
+  });
+  await app.shutdown();
+  assert.deepEqual(
+    logs.map((row) => trace.getSpanContext(row.context)),
+    [{ traceId: pair.trace_id, spanId: pair.span_id, traceFlags: 0 }, undefined, undefined, active],
+  );
+  for (const row of logs) {
+    assert.equal(row.attributes["source.trace_flags"], 3);
+    assert.equal(row.attributes["body.rows"], 4);
+  }
+  assert.equal(logs[1].attributes["context.trace_id"], active.traceId);
+});
+
 test("replaying JSON respects captured and edited span fields under another span", async (t) => {
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   t.after(() => context.disable());
@@ -1177,7 +1205,7 @@ test("replaying JSON respects captured and edited span fields under another span
   const provider = new TracerProvider({ spanProcessors: [spanProcessor(app)] });
   const tracer = provider.getTracer("store", "1.0");
   const original = tracer.startSpan("save");
-  original.addEvent("read");
+  original.addEvent("read", { rows: 4 });
   original.end();
   const logs = [];
   const sink = new SpanContextSink(
@@ -1196,7 +1224,7 @@ test("replaying JSON respects captured and edited span fields under another span
       event.source.component = "edited";
       event.time = "1970-01-01T01:00:01.123456+01:00";
       sink.emit(event);
-      event.context = {};
+      delete event.context.span_id;
       sink.emit(event);
     }
     other.end();
@@ -1205,8 +1233,16 @@ test("replaying JSON respects captured and edited span fields under another span
   await app.shutdown();
   assert.equal(logs.length, 4);
   for (const [i, { name, version, row }] of logs.entries()) {
-    assert.equal(name, "edited");
-    assert.equal(version, "1.0");
+    if (row.eventName === "span") {
+      assert.equal(name, "edited");
+      assert.equal(version, "1.0");
+    } else {
+      assert.equal(name, "monotelemetry");
+      assert.equal(row.attributes["source.component"], "edited");
+      assert.equal(row.attributes["source.scope_version"], "1.0");
+      assert.equal(row.attributes["body.rows"], 4);
+      assert.equal(row.attributes["source.trace_flags"], undefined);
+    }
     assert.deepEqual(row.timestamp, [1, 123456000]);
     assert.equal(
       trace.getSpanContext(row.context)?.spanId,

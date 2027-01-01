@@ -28,6 +28,27 @@ test("plain events and forwarding load no OpenTelemetry modules", async () => {
   assert.equal(require.cache[require.resolve("@opentelemetry/core")], undefined);
 });
 
+test("receive captures local IDs and emitter before the request callback runs", async () => {
+  const rows = [];
+  const app = mtel.createEmitter({ source: {}, sink: { emit: (event) => rows.push(event) } });
+  const incoming = app.run(() =>
+    mtel.scope({ user: "local" }).run(() => wire.receive({ baggage: "user=remote,file=F42" })),
+  );
+  wire.receive({ traceparent: parent, baggage: "user=other" }).run(() => {
+    incoming.run(() => {
+      mtel.event("file.checked");
+      assert.equal(wire.inject().has("traceparent"), false);
+    });
+    assert.equal(mtel.context().user, "other");
+    assert.equal(wire.inject().get("traceparent"), parent);
+  });
+  await app.shutdown();
+  assert.deepEqual(
+    rows.map((row) => row.context),
+    [{ user: "local", file: "F42" }],
+  );
+});
+
 test("request scopes relay trace headers without persisting them", async () => {
   const plain = [];
   const recorded = [];

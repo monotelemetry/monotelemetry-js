@@ -33,11 +33,10 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
       if (item.name === item.type) delete item.type;
       item = item.cause as Record<string, Value>;
     } while (typeof item?.type === "string" && typeof item.message === "string");
-    if (key === "error") return key;
-    if (Object.hasOwn(body, "error")) return "err";
+    if (key === "error" || Object.hasOwn(body, "error")) return;
     body.error = err;
     delete body.err;
-    return "error";
+    return;
   }
 
   const splat = info[Symbol.for("splat")];
@@ -53,7 +52,7 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
   };
   if (key === "err" && Object.hasOwn(body, "error")) {
     body.err = fields;
-    return "err";
+    return;
   }
   if (key === "err") delete body.err;
   if (!key || key === "message") {
@@ -72,7 +71,6 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
   }
   if (key !== "error" && Object.hasOwn(body, "error")) return;
   body.error = fields;
-  return "error";
 }
 
 export type Flush = () => Promise<void>;
@@ -169,8 +167,7 @@ export class LogStream extends Writable {
         if (key === undefined || defaults[key] === body.hostname) delete body.hostname;
       }
     }
-    const errorKey = captureError(body, info);
-    if (errorKey) source.error_field = errorKey;
+    captureError(body, info);
     return {
       emitter,
       resume: AsyncLocalStorage.snapshot(),

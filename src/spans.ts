@@ -233,10 +233,7 @@ export function spanProcessor(app?: Emitter): SpanProcessor {
           context: fields,
           name: event.name,
           time: timestamp(event.time),
-          source: {
-            ...source(attributes, event.droppedAttributesCount),
-            trace_flags: span.spanContext().traceFlags,
-          },
+          source: source(attributes, event.droppedAttributesCount),
           body: attributes,
         });
       }

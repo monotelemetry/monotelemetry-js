@@ -9,7 +9,6 @@ import { toUSVString } from "node:util";
 import { capture, context, metadata, type Fields, type Scope } from "./context.js";
 import { forwarded, type Remote } from "./runtime.js";
 
-/** @inline */
 /** Choose which headers this transport handles. Both protocols are enabled by default. */
 export interface Protocols {
   /** Read or write W3C Baggage. */
@@ -18,6 +17,7 @@ export interface Protocols {
   readonly traceContext?: boolean;
 }
 
+/** @inline */
 type Carrier = Headers | IncomingHttpHeaders;
 type Initial = ConstructorParameters<typeof Headers>[0];
 const token = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;

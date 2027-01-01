@@ -1,24 +1,25 @@
 import type { SpanContext } from "@opentelemetry/api";
-import type { Captured, Flush, NativeRecord } from "./adapters.js";
-import { context, type Fields } from "./context.js";
-import type { createEmitter } from "./emitter.js";
-import { current, runtime, type Emitter } from "./runtime.js";
-import type { Body } from "./index.js";
-import { correlate, suppressed, suppressDeliveryTracing, traceContext } from "./trace.js";
+import type { Flush } from "./adapters.js";
+import { context } from "./context.js";
+import type { Emitter } from "./emitter.js";
+import type { Body, Event } from "./index.js";
+import { current, delivery } from "./runtime.js";
+import { suppressed, traceContext, withoutTracing, withSpanIds } from "./trace.js";
 
-type Time = readonly [number, number];
+/** @inline */
 type Attributes = Record<string, unknown>;
 
+/** @inline */
 export interface RecordedSpan {
   name: string;
   kind: number;
-  startTime: Time;
-  endTime: Time;
+  startTime: readonly [number, number];
+  endTime: readonly [number, number];
   spanContext(): SpanContext;
   parentSpanContext?: SpanContext;
   parentSpanId?: string;
-  instrumentationScope: NativeRecord["scope"];
-  resource?: NativeRecord["resource"];
+  instrumentationScope: { name: string; version?: string; schemaUrl?: string; attributes?: Attributes };
+  resource?: { attributes: Attributes; schemaUrl?: string | undefined };
   attributes: Attributes;
   status: { code: number; message?: string };
   droppedAttributesCount?: number;
@@ -31,13 +32,13 @@ export interface RecordedSpan {
   }[];
   events: readonly {
     name: string;
-    time: Time;
+    time: readonly [number, number];
     attributes?: Attributes;
     droppedAttributesCount?: number;
   }[];
 }
 
-function timestamp([seconds, nanos]: Time) {
+function timestamp([seconds, nanos]: RecordedSpan["startTime"]) {
   return new Date(seconds * 1000).toISOString().slice(0, -4) + String(nanos).padStart(9, "0") + "Z";
 }
 
@@ -61,8 +62,77 @@ function spanBody(span: RecordedSpan) {
   };
 }
 
+/** Receives spans and flush requests from an OpenTelemetry tracer provider. */
+export interface SpanProcessor {
+  /**
+   * The tracer calls this at span start. Capture happens at span end.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * mtel.init("uploads", new mtel.TerminalSink());
+   * import { TracerProvider } from "@opentelemetry/sdk-trace";
+   * import { spanProcessor } from "@monotelemetry/node/opentelemetry";
+   * const processor = spanProcessor();
+   * const provider = new TracerProvider({ spanProcessors: [processor] });
+   * const span = provider.getTracer("uploads").startSpan("index");
+   * mtel.scope({ file_id: "F42" }).run(() => span.end());
+   * await provider.shutdown();
+   * await mtel.shutdown();
+   * ```
+   */
+  onStart(span: RecordedSpan): void;
+  /**
+   * Emit a completed span at its end time and each span event at its own time.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * mtel.init("uploads", new mtel.TerminalSink());
+   * import { TracerProvider } from "@opentelemetry/sdk-trace";
+   * import { spanProcessor } from "@monotelemetry/node/opentelemetry";
+   * const processor = spanProcessor();
+   * const provider = new TracerProvider({ spanProcessors: [processor] });
+   * const span = provider.getTracer("uploads").startSpan("index");
+   * span.addEvent("file.indexed");
+   * span.end();
+   * await provider.shutdown();
+   * await mtel.shutdown();
+   * ```
+   */
+  onEnd(span: RecordedSpan): void;
+  /**
+   * Drain pending writes for captured spans.
+   *
+   * @example
+   * ```ts
+   * import { TracerProvider } from "@opentelemetry/sdk-trace";
+   * import { spanProcessor } from "@monotelemetry/node/opentelemetry";
+   * const processor = spanProcessor();
+   * const provider = new TracerProvider({ spanProcessors: [processor] });
+   * await provider.forceFlush();
+   * await provider.shutdown();
+   * ```
+   */
+  forceFlush(): Promise<void>;
+  /**
+   * Flush the processor when the provider stops. Close application emitters separately.
+   *
+   * @example
+   * ```ts
+   * import { TracerProvider } from "@opentelemetry/sdk-trace";
+   * import { spanProcessor } from "@monotelemetry/node/opentelemetry";
+   * const processor = spanProcessor();
+   * const provider = new TracerProvider({ spanProcessors: [processor] });
+   * await provider.shutdown();
+   * ```
+   */
+  shutdown(): Promise<void>;
+}
+
 /**
- * Capture completed spans as events. Pass an emitter to override the one active at span start.
+ * Capture spans and their events with the emitter and context active at span end.
+ * Pass an emitter to send all captured spans to that emitter.
  *
  * @example
  * ```ts
@@ -77,13 +147,13 @@ function spanBody(span: RecordedSpan) {
  * await mtel.shutdown();
  * ```
  */
-export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
-  suppressDeliveryTracing();
+export function spanProcessor(app?: Emitter): SpanProcessor {
   const bound = app?.run(current);
-  const owner = bound ?? runtime;
-  owner.spanProcessors = (owner.spanProcessors ?? 0) + 1;
+  if (bound) {
+    const guard = (bound.delivery ??= { run: withoutTracing, users: 0 });
+    guard.users++;
+  }
   let closed = false;
-  const scopes = new WeakMap<RecordedSpan, { emitter: Emitter; context: Fields; span?: SpanContext }>();
   const pending = new Set<Flush>();
   let flushing: Promise<void> | undefined;
 
@@ -99,65 +169,46 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
   }
 
   return {
-    /**
-     * Capture the active context when the tracer starts a span.
-     *
-     * @example
-     * ```ts
-     * import * as mtel from "@monotelemetry/node";
-     * mtel.init("uploads", new mtel.TerminalSink());
-     * import { TracerProvider } from "@opentelemetry/sdk-trace";
-     * import { spanProcessor } from "@monotelemetry/node/opentelemetry";
-     * const processor = spanProcessor();
-     * const provider = new TracerProvider({ spanProcessors: [processor] });
-     * const task = mtel.scope({ file_id: "F42" });
-     * const span = task.run(() => provider.getTracer("uploads").startSpan("index"));
-     * span.end();
-     * await provider.shutdown();
-     * await mtel.shutdown();
-     * ```
-     */
-    onStart(span: RecordedSpan) {
+    onStart() {},
+    onEnd(span: RecordedSpan) {
       if (closed || suppressed()) return;
       const emitter = bound ?? current();
       if (!emitter) return;
-      scopes.set(span, { emitter, context: context(), span: traceContext(span.spanContext()) });
-    },
-    /**
-     * Emit a completed span at its start time and each span event at its own time.
-     *
-     * @example
-     * ```ts
-     * import * as mtel from "@monotelemetry/node";
-     * mtel.init("uploads", new mtel.TerminalSink());
-     * import { TracerProvider } from "@opentelemetry/sdk-trace";
-     * import { spanProcessor } from "@monotelemetry/node/opentelemetry";
-     * const processor = spanProcessor();
-     * const provider = new TracerProvider({ spanProcessors: [processor] });
-     * const span = provider.getTracer("uploads").startSpan("index");
-     * span.addEvent("file.indexed");
-     * span.end();
-     * await provider.shutdown();
-     * await mtel.shutdown();
-     * ```
-     */
-    onEnd(span: RecordedSpan) {
-      const saved = scopes.get(span);
-      if (closed || !saved) return;
-      scopes.delete(span);
-      const { emitter } = saved;
       emitter.track(pending);
-      const capture = (entry: Captured) => emitter.capture(correlate(entry, saved.span));
+      const capture = (event: Event) => delivery.run(withoutTracing, () => emitter.capture(event));
       const scope = span.instrumentationScope;
-      const resource = span.resource;
+      const identity = traceContext(span.spanContext());
+      const fields = identity ? withSpanIds(context(), identity) : context();
+      const source = (attributes: Body, dropped?: number) => {
+        const file = attributes["code.file.path"];
+        const line = attributes["code.line.number"];
+        const located =
+          typeof file === "string" &&
+          file &&
+          typeof line === "number" &&
+          Number.isSafeInteger(line) &&
+          line > 0;
+        return {
+          component: scope.name,
+          ...(scope.version && { scope_version: scope.version }),
+          ...(scope.schemaUrl && { scope_schema_url: scope.schemaUrl }),
+          ...(scope.attributes &&
+            Object.keys(scope.attributes).length && { scope_attributes: scope.attributes as Body }),
+          ...(span.resource?.schemaUrl && { resource_schema_url: span.resource.schemaUrl }),
+          ...(span.resource &&
+            Object.keys(span.resource.attributes).length && { resource: span.resource.attributes as Body }),
+          ...(dropped && { dropped_attributes_count: dropped }),
+          ...(located && { code_location: `${file}:${line}` }),
+        };
+      };
       const elapsed = (span.endTime[0] - span.startTime[0]) * 1e9 + span.endTime[1] - span.startTime[1];
       const { droppedAttributesCount, droppedEventsCount, droppedLinksCount } = span;
       const attributes = span.attributes as Body;
       capture({
-        context: saved.context,
+        context: fields,
         name: "span",
-        time: timestamp(span.startTime),
-        native: { scope, resource, attributes, droppedAttributesCount },
+        time: timestamp(span.endTime),
+        source: source(attributes),
         body: {
           ...spanBody(span),
           ...(elapsed >= 0 && Number.isFinite(elapsed) && { duration_s: elapsed / 1e9 }),
@@ -179,50 +230,19 @@ export function spanProcessor(app?: ReturnType<typeof createEmitter>) {
       for (const event of span.events) {
         const attributes = (event.attributes ?? {}) as Body;
         capture({
-          context: saved.context,
+          context: fields,
           name: event.name,
           time: timestamp(event.time),
-          native: {
-            scope,
-            resource,
-            attributes,
-            event: true,
-            droppedAttributesCount: event.droppedAttributesCount,
-          },
+          source: source(attributes, event.droppedAttributesCount),
           body: attributes,
         });
       }
     },
-    /**
-     * Drain pending writes for captured spans.
-     *
-     * @example
-     * ```ts
-     * import { TracerProvider } from "@opentelemetry/sdk-trace";
-     * import { spanProcessor } from "@monotelemetry/node/opentelemetry";
-     * const processor = spanProcessor();
-     * const provider = new TracerProvider({ spanProcessors: [processor] });
-     * await provider.forceFlush();
-     * await provider.shutdown();
-     * ```
-     */
     forceFlush: flush,
-    /**
-     * Flush the processor when the provider stops. Close application emitters separately.
-     *
-     * @example
-     * ```ts
-     * import { TracerProvider } from "@opentelemetry/sdk-trace";
-     * import { spanProcessor } from "@monotelemetry/node/opentelemetry";
-     * const processor = spanProcessor();
-     * const provider = new TracerProvider({ spanProcessors: [processor] });
-     * await provider.shutdown();
-     * ```
-     */
     shutdown() {
       if (!closed) {
         closed = true;
-        if (owner.spanProcessors) owner.spanProcessors--;
+        if (bound?.delivery && --bound.delivery.users === 0) delete bound.delivery;
       }
       return flush();
     },

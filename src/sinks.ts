@@ -3,7 +3,11 @@ import { warn } from "./diagnostics.js";
 import type { Body, Event, Source } from "./index.js";
 import { immediateEncoders, runtime } from "./runtime.js";
 
-/** A destination for records. Return a promise when the emitter should track asynchronous delivery. */
+/**
+ * A destination for records. Return a promise when the emitter should track asynchronous delivery.
+ * Use MapSink and FilterSink to change what an existing destination receives. The emitter
+ * can drain sinks inside built-in wrappers. A custom sink manages its own buffers.
+ */
 export interface Sink {
   /**
    * Optionally reject names before a record is built.
@@ -46,7 +50,8 @@ export interface Sink {
    */
   flush?(): void | Promise<void>;
   /**
-   * Drain the destination and release resources after its final emitter closes.
+   * Drain pending writes and release resources owned by this sink when its last emitter shuts down.
+   * Leave caller-provided clients and streams open.
    *
    * @example
    * ```ts
@@ -110,7 +115,13 @@ export class TerminalSink implements Sink {
       for (const [key, value] of Object.entries(values)) {
         if (value === undefined) continue;
         const label = terminalLabel(key) + "=";
-        parts.push((this.color ? "\x1b[2m" + label + "\x1b[0m" : label) + JSON.stringify(value));
+        let encoded;
+        try {
+          encoded = JSON.stringify(value);
+        } catch (error) {
+          warn("TerminalSink could not encode a field", error);
+        }
+        parts.push((this.color ? "\x1b[2m" + label + "\x1b[0m" : label) + (encoded ?? "null"));
       }
     };
     fields(record.body);
@@ -132,6 +143,7 @@ function enabled(sink: Sink, name: string): boolean {
   return sink.enabled?.(name) ?? true;
 }
 
+/** @internal */
 export const prepare = Symbol.for("@monotelemetry/node.select.v1");
 
 export function select(sink: Sink, name: string): Sink | undefined {
@@ -140,6 +152,7 @@ export function select(sink: Sink, name: string): Sink | undefined {
 }
 
 abstract class Router implements Sink {
+  /** @internal */
   abstract [prepare](name: string): Sink | undefined;
 
   /**
@@ -152,8 +165,10 @@ abstract class Router implements Sink {
    *   time: new Date().toISOString(), name: "file.uploaded",
    *   body: { size_bytes: 4096 }, source: { service: "uploads" }, context: { file_id: "F42" },
    * };
-   * const selected = mtel.FilterSink.byName(new mtel.TerminalSink(), name => name.startsWith("file."));
-   * await selected.emit(record);
+   * async function forward(sink: mtel.Sink) {
+   *   if (sink.enabled?.(record.name) !== false) await sink.emit(record);
+   * }
+   * await forward(new mtel.TerminalSink());
    * ```
    */
   emit(record: Event): void | Promise<void> {
@@ -162,22 +177,28 @@ abstract class Router implements Sink {
 }
 
 export abstract class Wrapper extends Router {
+  readonly #sink: Sink;
+
   /**
    * Wrap a destination for per-event processing.
    *
    * @example
    * ```ts
    * import * as mtel from "@monotelemetry/node";
-   * const sink = new mtel.TraceIdSink(new mtel.TerminalSink());
+   * import { TraceIdSink } from "@monotelemetry/node/tracecontext";
+   * const sink = new TraceIdSink(new mtel.TerminalSink());
    * ```
    */
-  constructor(
-    /** Destination receiving the processed record. */
-    readonly sink: Sink,
-  ) {
+  constructor(sink: Sink) {
     super();
     checkSink(sink);
+    this.#sink = sink;
     runtime.children.set(this, [sink]);
+  }
+
+  /** @internal */
+  [prepare](name: string): Sink | undefined {
+    return select(this.#sink, name);
   }
 
   /**
@@ -186,19 +207,19 @@ export abstract class Wrapper extends Router {
    * @example
    * ```ts
    * import * as mtel from "@monotelemetry/node";
-   * const sink = new mtel.TraceIdSink(new mtel.TerminalSink());
+   * import { TraceIdSink } from "@monotelemetry/node/tracecontext";
+   * const sink = new TraceIdSink(new mtel.TerminalSink());
    * console.log(sink.enabled("file.uploaded"));
    * ```
    */
   enabled(name: string): boolean {
-    return enabled(this.sink, name);
+    return enabled(this.#sink, name);
   }
 }
 
 /** Send a separate record copy to each selected destination and isolate delivery failures. */
 export class MultiSink extends Router {
-  /** Destinations in delivery order. */
-  readonly sinks: readonly Sink[];
+  readonly #sinks: readonly Sink[];
 
   /**
    * Combine any number of sinks.
@@ -217,7 +238,7 @@ export class MultiSink extends Router {
   constructor(...sinks: Sink[]) {
     super();
     sinks.forEach(checkSink);
-    this.sinks = sinks;
+    this.#sinks = sinks;
     runtime.children.set(this, sinks);
   }
 
@@ -235,15 +256,16 @@ export class MultiSink extends Router {
    */
   enabled(name: string): boolean {
     try {
-      return this.sinks.some((sink) => enabled(sink, name));
+      return this.#sinks.some((sink) => enabled(sink, name));
     } catch {
       return true;
     }
   }
 
+  /** @internal */
   [prepare](name: string): Sink | undefined {
     const selected: Sink[] = [];
-    for (const sink of this.sinks) {
+    for (const sink of this.#sinks) {
       try {
         const target = select(sink, name);
         if (target) selected.push(target);
@@ -266,6 +288,52 @@ export class MultiSink extends Router {
           }
         }
         if (pending.length) return Promise.all(pending).then(() => {});
+      },
+    };
+  }
+}
+
+/** Transform a record before the wrapped destination checks its name. */
+export class MapSink extends Wrapper {
+  /**
+   * Apply a transformation once per event and share the destination's lifecycle.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const sink = new mtel.MapSink(new mtel.TerminalSink(), event => ({...event, name:"public"}));
+   * const app = mtel.createEmitter({source:{}, sink});
+   * app.event("internal");
+   * await app.shutdown();
+   * ```
+   */
+  constructor(
+    sink: Sink,
+    private readonly transform: (event: Event) => Event,
+  ) {
+    super(sink);
+  }
+
+  /**
+   * Defer selection until the transformed name is available.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * const sink = new mtel.MapSink(new mtel.TerminalSink(), event => event);
+   * sink.enabled("internal");
+   * ```
+   */
+  override enabled(_name: string): boolean {
+    return true;
+  }
+
+  /** @internal */
+  override [prepare]() {
+    return {
+      emit: (record: Event) => {
+        const mapped = this.transform(record);
+        return super[prepare](mapped.name)?.emit(mapped);
       },
     };
   }
@@ -332,10 +400,11 @@ export class FilterSink extends Wrapper {
     return (this.filter.by !== "name" || this.filter.accepts(name)) && super.enabled(name);
   }
 
-  [prepare](name: string) {
+  /** @internal */
+  override [prepare](name: string) {
     const filter = this.filter;
-    if (filter.by === "name") return filter.accepts(name) ? select(this.sink, name) : undefined;
-    const target = select(this.sink, name);
+    if (filter.by === "name") return filter.accepts(name) ? super[prepare](name) : undefined;
+    const target = super[prepare](name);
     if (!target) return;
     return {
       emit(record: Event) {

@@ -1,3 +1,4 @@
+import * as wire from "@monotelemetry/node/propagation";
 import { collectorSink } from "./collector.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -8,9 +9,9 @@ import { context, trace, ROOT_CONTEXT } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { AlwaysOffSampler, TracerProvider } from "@opentelemetry/sdk-trace";
 import * as mtel from "@monotelemetry/node";
-import { spanProcessor } from "@monotelemetry/node/opentelemetry";
+import { SpanContextSink, spanProcessor } from "@monotelemetry/node/opentelemetry";
 
-test("OTLP captures the active OpenTelemetry span at emission and keeps domain IDs independent", async (t) => {
+test("OTLP captures the active span at emission unless the event supplies its own IDs", async (t) => {
   const manager = new AsyncLocalStorageContextManager().enable();
   context.setGlobalContextManager(manager);
   const provider = new TracerProvider({ spanProcessors: [] });
@@ -34,10 +35,13 @@ test("OTLP captures the active OpenTelemetry span at emission and keeps domain I
     source: { service: "comments" },
     sink: output.sink,
   });
-  const ids = { trace_id: "a".repeat(32), span_id: "b".repeat(16), trace_flags: "01" };
+  const ids = { tenant: "T7", trace_flags: "01" };
+  const pair = { trace_id: "a".repeat(32), span_id: "b".repeat(16) };
   const expected = new Map();
   await mtel.scope(ids).run(async () => {
     sdk.event("no.span");
+    expected.set("recorded", { traceId: pair.trace_id, spanId: pair.span_id, flags: 0 });
+    mtel.scope(pair).run(() => sdk.event("recorded"));
     await Promise.all(
       ["first", "second"].map((name) =>
         tracer.startActiveSpan(name, async (span) => {
@@ -73,6 +77,7 @@ test("OTLP captures the active OpenTelemetry span at emission and keeps domain I
     "invalid.flags",
     "invalid.span",
     "no.span",
+    "recorded",
     "remote",
     "second",
   ]);
@@ -94,11 +99,11 @@ test("OTLP captures the active OpenTelemetry span at emission and keeps domain I
   }
 });
 
-test("span processors correlate only their emitters, including unsampled work", async (t) => {
+test("only wrapped sinks correlate unsampled work, independently of span processors", async (t) => {
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   const events = [];
   const sink = { emit: (event) => events.push(event) };
-  const app = mtel.createEmitter({ source: {}, sink });
+  const app = mtel.createEmitter({ source: {}, sink: new SpanContextSink(sink) });
   const other = mtel.createEmitter({ source: {}, sink });
   const processor = spanProcessor(app);
   const provider = new TracerProvider({
@@ -121,7 +126,7 @@ test("span processors correlate only their emitters, including unsampled work", 
         await setImmediate();
         app.event("cache.miss");
         mtel.scope({ trace_id: "explicit" }).run(() => app.event("explicit"));
-        assert.equal(mtel.propagation().inject().get("baggage"), "file_id=F42");
+        assert.equal(wire.inject().get("baggage"), "file_id=F42");
         span.end();
         return span.spanContext().spanId;
       });
@@ -137,8 +142,37 @@ test("span processors correlate only their emitters, including unsampled work", 
       const outer = { ...fields, trace_id: traceId, span_id: spanId };
       assert.deepEqual(
         events.map((event) => event.context),
-        [outer, fields, { ...outer, span_id: child }, { ...fields, trace_id: "explicit" }, outer, fields],
+        [outer, fields, { ...outer, span_id: child }, { ...fields, trace_id: "explicit" }, fields, outer],
       );
     }),
   );
+});
+
+test("span completion uses the default at end and ignores spans emitted by the sink", async (t) => {
+  const provider = new TracerProvider({ spanProcessors: [spanProcessor()] });
+  const tracer = provider.getTracer("jobs");
+  const events = [];
+  const sink = {
+    emit(event) {
+      events.push([event.source.service, event.body.span_name]);
+      tracer.startSpan("write").end();
+    },
+  };
+  const worker = mtel.createEmitter({ source: { service: "worker" }, sink });
+  t.after(async () => {
+    await provider.shutdown();
+    await worker.shutdown();
+    await mtel.shutdown();
+  });
+  const first = tracer.startSpan("first");
+  const unbound = worker.run(() => tracer.startSpan("unbound"));
+  const fallback = worker.run(() => tracer.startSpan("fallback"));
+  unbound.end();
+  mtel.init("default", sink);
+  first.end();
+  fallback.end();
+  assert.deepEqual(events, [
+    ["default", "first"],
+    ["default", "fallback"],
+  ]);
 });

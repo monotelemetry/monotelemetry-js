@@ -26,6 +26,14 @@ export class BigQuerySink extends BatchSink {
    * ```
    */
   constructor(table: Table, options: QueueOptions = {}) {
+    async function insert(batch: Record<string, string>[]) {
+      try {
+        await table.insert(batch, { partialRetries: 0 });
+      } catch (error) {
+        if (!(error instanceof Error) || error.name !== "PartialFailureError") throw error;
+        warn("BigQuerySink batch write failed (some rows were rejected)", undefined, batch.length);
+      }
+    }
     super(async (rows) => {
       let batch: Record<string, string>[] = [];
       let bytes = 0;
@@ -44,14 +52,14 @@ export class BigQuerySink extends BatchSink {
           continue;
         }
         if (bytes + size > 9_500_000) {
-          await table.insert(batch, { partialRetries: 0 });
+          await insert(batch);
           batch = [];
           bytes = 0;
         }
         batch.push(row);
         bytes += size;
       }
-      if (batch.length) await table.insert(batch, { partialRetries: 0 });
+      if (batch.length) await insert(batch);
     }, options);
   }
 }

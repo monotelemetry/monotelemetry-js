@@ -1,3 +1,4 @@
+import { TraceIdSink } from "@monotelemetry/node/tracecontext";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -144,7 +145,7 @@ test("nested filters decide once and native errors remain queryable", async (t) 
   const sink = mtel.FilterSink.byName(new DuckDBSink(connection), () => calls++ % 2 === 0);
   const app = mtel.createEmitter({
     source: { service: "worker" },
-    sink: new mtel.MultiSink(new mtel.TraceIdSink(mtel.FilterSink.byEvent(sink, () => true))),
+    sink: new mtel.MultiSink(new TraceIdSink(mtel.FilterSink.byEvent(sink, () => true))),
   });
   const error = Object.assign(new TypeError("invalid input"), { code: "INVALID" });
   for (let index = 0; index < 6; ++index) {
@@ -259,7 +260,7 @@ test("closing a local emitter keeps a shared DuckDB sink open for the process", 
   const worker = mtel.createEmitter({
     source: { service: "indexer" },
     sink: new mtel.MultiSink(
-      new mtel.TraceIdSink(sink),
+      new TraceIdSink(sink),
       mtel.FilterSink.byName(sink, () => false),
     ),
   });
@@ -274,4 +275,34 @@ test("closing a local emitter keeps a shared DuckDB sink open for the process", 
     ["file.updated"],
     ["file.uploaded"],
   ]);
+});
+
+test("a filtered DuckDB writer drains after the direct emitter shuts down", async (t) => {
+  const connection = await connect(t);
+  await query(connection, schema);
+  const sink = new DuckDBSink(connection);
+  const app = mtel.createEmitter({ source: { service: "uploads" }, sink });
+  const worker = mtel.createEmitter({
+    source: { service: "indexer" },
+    sink: new mtel.MapSink(
+      mtel.FilterSink.byName(sink, (name) => name === "file.indexed"),
+      (event) => ({ ...event, name: event.body.alias }),
+    ),
+  });
+  worker.event("internal", { alias: "file.indexed" });
+  await worker.flush();
+  assert.deepEqual(await query(connection, "SELECT name FROM events"), [["file.indexed"]]);
+  app.event("file.uploaded");
+  await app.shutdown();
+  assert.deepEqual(await query(connection, "SELECT count(*) FROM events"), [[2n]]);
+  worker.event("internal", { alias: "file.indexed" });
+  await worker.shutdown();
+  assert.deepEqual(await query(connection, "SELECT name FROM events ORDER BY name"), [
+    ["file.indexed"],
+    ["file.indexed"],
+    ["file.uploaded"],
+  ]);
+  const stderr = captureDiagnostics(t);
+  sink.emit({ time: new Date().toISOString(), name: "closed", body: {}, source: {}, context: {} });
+  assert.match(stderr(), /sink is closed/);
 });

@@ -21,7 +21,7 @@ mtel.init("uploads", new mtel.TerminalSink());
 
 mtel.scope({ project_id: "P7", file_id: "F42" }).run(() => {
   mtel.event("file.uploaded", { size_bytes: 4096 });
-  mtel.event("file.indexed", { page_count: 3 });
+  mtel.event("file.indexed", { pages: 3 });
 });
 
 await mtel.shutdown();
@@ -29,13 +29,13 @@ await mtel.shutdown();
 
 Run `node main.mjs`. Look for `file.uploaded` and `file.indexed` in the terminal. Both lines should include `project_id="P7"` and `file_id="F42"`.
 
-- **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `page_count`.
+- **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `pages`.
 - **Source** describes where the event came from. The emitter supplies `service`. The terminal hides source fields by default.
-- **Context** carries the IDs shared by both events. `mtel.scope(...)` captures the current IDs and overlays your fields. `run` activates them for the callback and the async work it starts.
+- **Context** carries the IDs shared by both events. `mtel.scope(fields)` copies the supplied fields. Each `run` adds them to the IDs active when the callback starts.
 
 ## Carry IDs into asynchronous work
 
-Promises and timers started inside `run` inherit the captured IDs. Await the returned promise before shutting down.
+Promises and timers started inside `run` inherit the callback’s IDs. Await the returned promise before shutting down.
 
 Replace `main.mjs` with this example.
 
@@ -45,7 +45,7 @@ import * as mtel from "@monotelemetry/node";
 
 async function index() {
   await setImmediate();
-  mtel.event("file.indexed", { page_count: 3 });
+  mtel.event("file.indexed", { pages: 3 });
 }
 
 mtel.init("uploads", new mtel.TerminalSink());
@@ -61,6 +61,8 @@ await mtel.shutdown();
 
 Run `node main.mjs` again. Both events should still carry `project_id="P7"` and `file_id="F42"`.
 
+For an [in-process queue](https://monotelemetry.io/docs/sdk/nodejs#in-process-queues), call `const job = mtel.snapshot()` when you enqueue the work and `job.run(index)` when the worker picks it up. To add file IDs and capture the result in one step, use `const job = file.run(mtel.snapshot)`.
+
 ## Choose a destination
 
 Pass a sink to `mtel.init` once at startup. `TerminalSink` writes a summary to standard error. Use `new mtel.JSONSink()` for [JSON Lines](https://monotelemetry.io/docs/sdk/nodejs#json-lines) on standard output.
@@ -69,16 +71,16 @@ To store events, [install the driver and create the table](https://monotelemetry
 
 Call `await mtel.shutdown()` after active tasks finish and before closing database clients. Use `await mtel.flush()` when more events will follow. Delivery failures go to standard error.
 
-Use `mtel.createEmitter` for an independent emitter. `app.run(work)` selects it for a callback and keeps the existing IDs. See [custom emitters and routing](https://monotelemetry.io/docs/sdk/nodejs#local-emitter) for filtering and sending events to multiple destinations.
+Use `mtel.createEmitter` for an independent emitter. `app.run(work)` selects it for a callback and keeps the existing IDs. See [custom emitters and routing](https://monotelemetry.io/docs/sdk/nodejs#custom-emitters-and-routing) for filtering and sending events to multiple destinations.
 
 ## Integrations
 
 Enable propagation only on [trusted routes and clients](https://monotelemetry.io/docs/context-propagation#trust-boundaries). The adapters carry shared IDs in W3C Baggage and forward incoming Trace Context.
 
-- [HTTP and gRPC](https://monotelemetry.io/docs/sdk/nodejs#context-propagation) — Express, fetch and gRPC.
+- [HTTP and gRPC](https://monotelemetry.io/docs/sdk/nodejs#http-and-grpc-propagation) — Express, fetch and gRPC.
 - [Database sinks](https://monotelemetry.io/docs/sdk/nodejs#database-sinks) — BigQuery, ClickHouse, DuckDB, PostgreSQL, ScopeDB and Snowflake.
-- [Log and span capture](https://monotelemetry.io/docs/sdk/nodejs#capture) — Pino, Winston and OpenTelemetry spans.
-- [OpenTelemetry export](https://monotelemetry.io/docs/sdk/nodejs#export-events) — use an existing logger provider or configure an OTLP exporter.
+- [Log and span capture](https://monotelemetry.io/docs/sdk/nodejs#log-and-span-capture) — Pino, Winston and OpenTelemetry spans.
+- [OpenTelemetry export](https://monotelemetry.io/docs/sdk/nodejs#opentelemetry-export) — use an existing logger provider or configure an OTLP exporter.
 
 ## Look up an API
 

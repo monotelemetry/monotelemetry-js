@@ -63,7 +63,7 @@ test("PostgreSQL round trip and write diagnostics", { skip: !connectionString },
   await emitter.shutdown();
 });
 
-test("async submission waits for queue space and preserves the submitted event", async (t) => {
+test("submission snapshots each record and accepts new events after flushing", async (t) => {
   const stderr = captureDiagnostics(t);
   const seen = [];
   const sink = new PostgresSink(
@@ -79,11 +79,11 @@ test("async submission waits for queue space and preserves the submitted event",
   sink.emit(record);
   sink.emit(record);
   record.body.id = 2;
-  const accepted = sink.emitAsync(record);
+  await sink.flush();
+  sink.emit(record);
   record.body.id = 3;
-  await accepted;
   await sink.shutdown();
-  await sink.emitAsync(record);
+  sink.emit(record);
   assert.deepEqual(
     seen.map((r) => r.body.id),
     [1, 2],

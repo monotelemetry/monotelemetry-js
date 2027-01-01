@@ -1,3 +1,5 @@
+import { TraceIdSink } from "@monotelemetry/node/tracecontext";
+import * as wire from "@monotelemetry/node/propagation";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
@@ -6,6 +8,7 @@ import * as mtel from "@monotelemetry/node";
 import { PostgresSink } from "@monotelemetry/node/postgres";
 import { ScopeDBSink } from "@monotelemetry/node/scopedb";
 import { Client } from "scopedb";
+import { captureDiagnostics } from "./diagnostics.mjs";
 
 test("database delivery preserves incoming IDs without loading OpenTelemetry", async () => {
   const require = createRequire(import.meta.url);
@@ -26,14 +29,11 @@ test("database delivery preserves incoming IDs without loading OpenTelemetry", a
   });
   const app = mtel.createEmitter({
     source: {},
-    sink: new mtel.TraceIdSink(new mtel.MultiSink(postgres, new ScopeDBSink(client))),
+    sink: new TraceIdSink(new mtel.MultiSink(postgres, new ScopeDBSink(client))),
   });
   const id = "a".repeat(32);
   const traceparent = "00-" + id + "-" + "b".repeat(16) + "-01";
-  mtel
-    .propagation()
-    .receive({ traceparent })
-    .run(() => app.event("file.saved"));
+  wire.receive({ traceparent }).run(() => app.event("file.saved"));
   await app.shutdown();
   assert.deepEqual(
     rows.map((row) => row.context),
@@ -43,7 +43,7 @@ test("database delivery preserves incoming IDs without loading OpenTelemetry", a
   assert.equal(require.cache[core], undefined);
 });
 
-test("only configuring the OpenTelemetry integration suppresses tracing during batch writes", async (t) => {
+test("span processors suppress only their emitter's writes while attached", async (t) => {
   const { context } = await import("@opentelemetry/api");
   const { isTracingSuppressed } = await import("@opentelemetry/core");
   const { AsyncLocalStorageContextManager } = await import("@opentelemetry/context-async-hooks");
@@ -53,20 +53,88 @@ test("only configuring the OpenTelemetry integration suppresses tracing during b
   const writes = [];
   const sink = new PostgresSink({
     async query(_sql, [data]) {
-      writes.push([JSON.parse(data)[0].name, isTracingSuppressed(context.active())]);
-      return { rowCount: 1 };
+      const rows = JSON.parse(data);
+      for (const row of rows) writes.push([row.name, isTracingSuppressed(context.active())]);
+      return { rowCount: rows.length };
     },
   });
   const app = mtel.createEmitter({ source: {}, sink });
   app.event("before.capture");
   await app.flush();
+  const disconnected = new otel.SpanContextSink(new otel.OpenTelemetrySink({}));
+  assert.equal(typeof disconnected.emit, "function");
+  app.event("unused.sink");
+  await app.flush();
+  const other = mtel.createEmitter({ source: {}, sink });
   const processor = otel.spanProcessor(app);
+  const second = otel.spanProcessor(app);
   app.event("during.capture");
-  await app.shutdown();
+  other.event("independent");
   await processor.shutdown();
+  await processor.shutdown();
+  app.event("still.attached");
+  await second.shutdown();
+  app.event("detached");
+  const { TracerProvider } = await import("@opentelemetry/sdk-trace");
+  const provider = new TracerProvider({ spanProcessors: [otel.spanProcessor()] });
+  app.run(() => {
+    app.event("ordinary");
+    provider.getTracer("worker").startSpan("read").end();
+  });
+  await provider.shutdown();
+  await app.shutdown();
+  await other.shutdown();
   assert.deepEqual(writes, [
     ["before.capture", false],
+    ["unused.sink", false],
     ["during.capture", true],
+    ["independent", false],
+    ["still.attached", true],
+    ["detached", false],
+    ["ordinary", false],
+    ["span", true],
   ]);
   assert.equal(isTracingSuppressed(context.active()), false);
+});
+
+test("wrapper properties cannot redirect writes away from the sinks drained by the emitter", async () => {
+  const calls = [];
+  const output = (name) => ({
+    emit() {
+      calls.push(name + " emit");
+    },
+    flush() {
+      calls.push(name + " flush");
+    },
+    shutdown() {
+      calls.push(name + " shutdown");
+    },
+  });
+  const mapped = new mtel.MapSink(output("original"), (event) => event);
+  const fanout = new mtel.MultiSink(mapped);
+  const app = mtel.createEmitter({ source: {}, sink: fanout });
+  assert.equal("sink" in mapped, false);
+  assert.equal("sinks" in fanout, false);
+  mapped.sink = output("replacement");
+  fanout.sinks = [output("other")];
+  app.event("file.uploaded");
+  await app.flush();
+  await app.shutdown();
+  assert.deepEqual(calls, ["original emit", "original flush", "original shutdown"]);
+});
+
+test("a custom sink error code does not imply database retries", async (t) => {
+  const stderr = captureDiagnostics(t);
+  const app = mtel.createEmitter({
+    source: {},
+    sink: {
+      emit() {
+        throw Object.assign(new Error("private data"), { code: "40001" });
+      },
+    },
+  });
+  app.event("file.saved");
+  await app.shutdown();
+  assert.match(stderr(), /could not deliver an event to a sink/);
+  assert.doesNotMatch(stderr(), /retries|SQLSTATE|private data/);
 });

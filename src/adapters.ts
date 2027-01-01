@@ -5,12 +5,11 @@ import { types } from "node:util";
 import { context } from "./context.js";
 import { warn } from "./diagnostics.js";
 import { errorFields } from "./errors.js";
-import type { Body, Event, Source, Value } from "./index.js";
+import type { Body, Event, Value } from "./index.js";
 import type { Emitter } from "./runtime.js";
+import { reporting } from "./runtime.js";
 
-export type NativeLogger = "pino" | "winston";
-
-export const pinoLevels = new Map([
+export const levelNames = new Map([
   [10, "trace"],
   [20, "debug"],
   [30, "info"],
@@ -19,36 +18,14 @@ export const pinoLevels = new Map([
   [60, "fatal"],
 ]);
 
-interface Scope {
-  name: string;
-  version?: string;
-  schemaUrl?: string;
-  attributes?: Record<string, unknown>;
-}
-
-export interface NativeRecord {
-  logger?: NativeLogger;
-  event?: boolean;
-  exception?: "error" | "err" | Body;
-  level?: string;
-  scope: Scope;
-  resource?: { attributes: Record<string, unknown>; schemaUrl?: string | undefined };
-  attributes: Body;
-  droppedAttributesCount?: number;
-}
-
-export type Captured = Omit<Event, "source"> & {
-  source?: Source;
-  native: NativeRecord;
-};
-
 function text(value: unknown) {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
 function captureError(body: Record<string, Value>, info?: Record<PropertyKey, unknown>) {
   if (!info) {
-    const err = body.err as Record<string, Value> | undefined;
+    const key = Object.hasOwn(body, "err") ? "err" : "error";
+    const err = body[key] as Record<string, Value> | undefined;
     if (typeof err?.type !== "string" || typeof err.message !== "string") return;
     let item = err;
     do {
@@ -56,10 +33,10 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
       if (item.name === item.type) delete item.type;
       item = item.cause as Record<string, Value>;
     } while (typeof item?.type === "string" && typeof item.message === "string");
-    if (Object.hasOwn(body, "error")) return "err";
+    if (key === "error" || Object.hasOwn(body, "error")) return;
     body.error = err;
     delete body.err;
-    return "error";
+    return;
   }
 
   const splat = info[Symbol.for("splat")];
@@ -73,9 +50,12 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
     ...errorFields(error),
     ...(details && typeof details === "object" && !Array.isArray(details) ? (details as Body) : {}),
   };
-  if (key && key !== "message") {
-    delete body[key];
-  } else {
+  if (key === "err" && Object.hasOwn(body, "error")) {
+    body.err = fields;
+    return;
+  }
+  if (key === "err") delete body.err;
+  if (!key || key === "message") {
     if (body.name === fields.name) delete body.name;
     if (body.stack === error.stack) delete body.stack;
     if (
@@ -89,16 +69,16 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
       delete body.code;
     }
   }
-  const field = Object.hasOwn(body, "error") ? "err" : "error";
-  if (Object.hasOwn(body, field)) return fields;
-  body[field] = fields;
-  return field;
+  if (key !== "error" && Object.hasOwn(body, "error")) return;
+  body.error = fields;
 }
 
 export type Flush = () => Promise<void>;
 
 type WriteCallback = (error?: Error | null) => void;
-type Entry = { emitter: Emitter; record: Captured };
+type Entry = { emitter: Emitter; record: Event; resume: ReturnType<typeof AsyncLocalStorage.snapshot> };
+
+export const winstonScope = Symbol.for("@monotelemetry/node.winston.scope");
 
 export class LogStream extends Writable {
   readonly #decoder = new StringDecoder();
@@ -110,7 +90,8 @@ export class LogStream extends Writable {
 
   #entries(chunk: unknown, final = false): Entry[] {
     if (typeof chunk !== "string" && !(chunk instanceof Uint8Array)) {
-      const entry = this.#entry(chunk);
+      const resume = (chunk as Record<PropertyKey, unknown> | undefined)?.[winstonScope];
+      const entry = typeof resume === "function" ? resume(() => this.#entry(chunk)) : this.#entry(chunk);
       return entry ? [entry] : [];
     }
     const input = typeof chunk === "string" ? chunk : this.#decoder.write(chunk);
@@ -130,8 +111,7 @@ export class LogStream extends Writable {
   }
 
   #entry(chunk: unknown, more = false): Entry | undefined {
-    const { correlate, suppressed, traceContext } = require("./trace.js") as typeof import("./trace.js");
-    if (suppressed()) return;
+    if (reporting.getStore()) return;
     const emitter = this.getEmitter();
     if (!emitter) return;
     const line = typeof chunk === "string";
@@ -153,21 +133,25 @@ export class LogStream extends Writable {
     if (!fields || typeof fields !== "object") return;
     const timeKey = line ? "time" : "timestamp";
     const { [timeKey]: time, ...body } = fields;
-    const name = text(body.event) ?? text(body.eventName) ?? "log";
-    if (body.event === name) delete body.event;
-    if (body.eventName === name) delete body.eventName;
+    const name = text(body.event_name) ?? text(body.event) ?? text(body.eventName) ?? "log";
+    if (body.event_name === name) delete body.event_name;
+    else if (body.event === name) delete body.event;
+    else if (body.eventName === name) delete body.eventName;
     const rawLevel = info?.[Symbol.for("level")];
     const level = typeof rawLevel === "string" ? rawLevel : undefined;
-    if (level !== undefined && !Object.hasOwn(body, "level")) body.level = level;
     const date = new Date(time ?? Date.now());
     if (!Number.isFinite(date.getTime())) {
       body[timeKey] = time;
       date.setTime(Date.now());
     }
-    const logger = line ? "pino" : "winston";
     const label = line ? "name" : "label";
     const component = text(body[label]);
-    const scope = { name: component ?? logger };
+    if (level !== undefined && !Object.hasOwn(body, "level")) body.level = level;
+    if (typeof body.level === "number") body.level = levelNames.get(body.level) ?? body.level;
+    if (!Object.hasOwn(body, "message") && Object.hasOwn(body, "msg")) {
+      body.message = body.msg;
+      delete body.msg;
+    }
     const source: Record<string, Value> = {};
     if (component) {
       source.component = component;
@@ -186,20 +170,17 @@ export class LogStream extends Writable {
         if (key === undefined || defaults[key] === body.hostname) delete body.hostname;
       }
     }
-    const exception = captureError(body, info);
+    captureError(body, info);
     return {
       emitter,
-      record: correlate(
-        {
-          name,
-          time: date.toISOString(),
-          native: { logger, scope, level, exception, attributes: {} },
-          source,
-          context: context(),
-          body,
-        },
-        traceContext(),
-      ),
+      resume: AsyncLocalStorage.snapshot(),
+      record: {
+        name,
+        time: date.toISOString(),
+        source,
+        context: context(),
+        body,
+      },
     };
   }
 
@@ -218,7 +199,7 @@ export class LogStream extends Writable {
   }
 
   override _write(entries: Entry[], _: BufferEncoding, done: WriteCallback) {
-    for (const entry of entries) entry.emitter.capture(entry.record);
+    for (const entry of entries) entry.resume(() => entry.emitter.capture(entry.record));
     done();
   }
 }

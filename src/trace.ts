@@ -1,7 +1,6 @@
 import type { Context, ContextManager, SpanContext } from "@opentelemetry/api";
-import type { Captured, NativeRecord } from "./adapters.js";
 import type { Fields } from "./context.js";
-import { reporting, runtime } from "./runtime.js";
+import { reporting } from "./runtime.js";
 
 interface TraceHooks {
   isTracingSuppressed(context: Context): boolean;
@@ -60,17 +59,19 @@ function tracing() {
 
 export function suppressed(): boolean {
   if (reporting.getStore()) return true;
+  return tracingSuppressed();
+}
+
+export function tracingSuppressed() {
   const active = tracing();
   return !!active?.hooks.isTracingSuppressed(active.context.active());
 }
 
-export function suppressDeliveryTracing() {
-  runtime.withoutInstrumentation ??= (write) => {
-    const active = tracing();
-    if (!active) return write();
-    const { context, hooks } = active;
-    return context.with(hooks.suppressTracing(context.active()), write);
-  };
+export function withoutTracing<T>(write: () => T): T {
+  const active = tracing();
+  if (!active) return write();
+  const { context, hooks } = active;
+  return context.with(hooks.suppressTracing(context.active()), write);
 }
 
 export function traceContext(span?: SpanContext) {
@@ -83,11 +84,6 @@ export function traceContext(span?: SpanContext) {
   return span;
 }
 
-export function currentSpan() {
-  const native = reporting.getStore()?.native as (NativeRecord & { span?: SpanContext }) | undefined;
-  return native ? native.span : traceContext();
-}
-
 export function withSpanIds(fields: Fields, span: SpanContext): Fields {
   const hasTrace = Object.hasOwn(fields, "trace_id");
   const hasSpan = Object.hasOwn(fields, "span_id");
@@ -96,14 +92,4 @@ export function withSpanIds(fields: Fields, span: SpanContext): Fields {
     return fields;
   }
   return { trace_id: span.traceId, span_id: span.spanId, ...fields };
-}
-
-export function correlate(record: Captured, span: SpanContext | undefined): Captured {
-  if (!span) return record;
-  const native = { ...record.native, span };
-  return {
-    ...record,
-    native,
-    context: withSpanIds(record.context, span),
-  };
 }

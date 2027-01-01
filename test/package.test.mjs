@@ -87,8 +87,20 @@ test("packaged CommonJS and TypeScript ESM consumers need no optional dependenci
     resolve(cwd, "capture.mts"),
     `
 import { OpenTelemetrySink, spanProcessor } from "@monotelemetry/node/opentelemetry";
-new OpenTelemetrySink({ getLogger: () => ({ emit() {} }) });
-spanProcessor();
+import { createEmitter, type Emitter } from "@monotelemetry/node";
+import { logStream } from "@monotelemetry/node/log";
+import { wrapFetch } from "@monotelemetry/node/http";
+import { inject } from "@monotelemetry/node/propagation";
+const app: Emitter = createEmitter({ source: {}, sink: new OpenTelemetrySink({ getLogger: () => ({ emit() {} }) }) });
+logStream(app).end();
+wrapFetch();
+inject();
+await spanProcessor(app).shutdown();
+type Scope = ReturnType<Emitter["scope"]>;
+type ExcludesScope<T> = Scope extends T ? false : true;
+const logRequiresEmitter: ExcludesScope<Parameters<typeof logStream>[0]> = true;
+const spanRequiresEmitter: ExcludesScope<Parameters<typeof spanProcessor>[0]> = true;
+await app.shutdown();
 `,
   );
   execFileSync(process.execPath, [...tsc, "capture.mts"], { cwd });
@@ -99,8 +111,12 @@ spanProcessor();
 });
 
 test("independent installations share late initialization, context and emitter lifecycle", async (t) => {
-  const lib = installation(t)("@monotelemetry/node");
-  const mtel = installation(t)("@monotelemetry/node");
+  const first = installation(t);
+  const second = installation(t);
+  const lib = first("@monotelemetry/node");
+  const mtel = second("@monotelemetry/node");
+  const localWire = first("@monotelemetry/node/propagation");
+  const wire = second("@monotelemetry/node/propagation");
   assert.notEqual(mtel, lib);
   const { event } = lib;
   event("before.init");
@@ -139,15 +155,12 @@ test("independent installations share late initialization, context and emitter l
   });
   const traceparent = "00-" + "a".repeat(32) + "-" + "b".repeat(16) + "-01";
   await Promise.all([
-    mtel
-      .propagation()
-      .receive({ baggage: "post_id=P1;tag", traceparent })
-      .run(async () => {
-        await Promise.resolve();
-        assert.equal(lib.propagation().inject().get("traceparent"), traceparent);
-        assert.equal(lib.propagation().baggage(), "post_id=P1;tag");
-        event("comment.posted");
-      }),
+    wire.receive({ baggage: "post_id=P1;tag", traceparent }).run(async () => {
+      await Promise.resolve();
+      assert.equal(localWire.inject().get("traceparent"), traceparent);
+      assert.equal(localWire.inject().get("baggage"), "post_id=P1;tag");
+      event("comment.posted");
+    }),
     lib.scope({ post_id: "P2" }).run(() =>
       local.run(async () => {
         await Promise.resolve();

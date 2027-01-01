@@ -5,7 +5,16 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 import type { Client, Pool } from "pg";
-import { BatchSink, jsonArray, tableName, type SinkOptions } from "./batch.js";
+import { BatchSink, jsonArray, tableName, type DatabaseSinkOptions } from "./batch.js";
+import { warn } from "./diagnostics.js";
+
+const failures = new Map([
+  ["40001", "serialization failure after retries, SQLSTATE 40001"],
+  ["40P01", "deadlock after retries, SQLSTATE 40P01"],
+  ["42501", "permission denied"],
+  ["42703", "column does not exist"],
+  ["42P01", "table does not exist"],
+]);
 
 /** Batch event records for an existing PostgreSQL table. */
 export class PostgresSink extends BatchSink {
@@ -25,7 +34,8 @@ export class PostgresSink extends BatchSink {
    * }
    * ```
    */
-  constructor(client: Client | Pool, { table = "events", ...options }: SinkOptions = {}) {
+  constructor(client: Client | Pool, options: DatabaseSinkOptions = {}) {
+    const { table = "events" } = options;
     const parts = tableName(table, 2).split(".");
     if (parts.some((part) => part.length > 63)) throw new TypeError("PostgreSQL identifier too long");
     const target = parts.map((part) => `"${part}"`).join(".");
@@ -38,12 +48,20 @@ export class PostgresSink extends BatchSink {
         for (const wait of [50, 200, 0]) {
           try {
             const result = await client.query(sql, [data]);
-            if (result.rowCount !== rows.length) throw new Error("PostgreSQL did not insert the full batch");
+            if (result.rowCount !== rows.length) {
+              warn("PostgresSink batch write failed (unexpected row count)", undefined, rows.length);
+            }
             return;
           } catch (error) {
             const code = (error as { code?: string } | null)?.code;
-            if (!wait || (code !== "40001" && code !== "40P01")) throw error;
-            await delay(wait);
+            if (wait && (code === "40001" || code === "40P01")) {
+              await delay(wait);
+              continue;
+            }
+            const reason = failures.get(code ?? "");
+            if (!reason) throw error;
+            warn(`PostgresSink batch write failed (${reason})`, undefined, rows.length);
+            return;
           }
         }
       },

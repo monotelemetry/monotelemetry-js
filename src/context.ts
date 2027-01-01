@@ -1,9 +1,7 @@
 import { forwarded, type Remote, runtime } from "./runtime.js";
 
 /** Read-only string fields shared across related work. */
-export type Fields = Readonly<Record<string, string>>;
-/** @inline */
-export type ScopeFields<T> = T &
+export type Fields<T extends object | undefined = Readonly<Record<string, string>>> = T &
   (T extends readonly unknown[] | ((...args: never[]) => unknown)
     ? never
     : { [K in keyof T]: string | undefined });
@@ -55,9 +53,9 @@ export interface Scope {
  * file.run(() => console.log(mtel.context()));
  * ```
  */
-export function scope<T extends object>(...fields: [] | [ScopeFields<T>]): Scope {
-  const [values = {}] = fields;
-  return bind(values, forwarded.getStore());
+export function scope<T extends object | undefined>(...args: [] | [fields: Fields<T>]): Scope {
+  const [fields = {}] = args;
+  return bind(fields, forwarded.getStore());
 }
 
 export function bind(

@@ -41,12 +41,20 @@ interface RequestIds {
   batch_id?: string | undefined;
 }
 
+function requestScope(ids?: RequestIds) {
+  return worker.scope(ids);
+}
+
+assert.deepEqual(
+  requestScope().run(() => mtel.context()),
+  {},
+);
 const requests: RequestIds[] = [
   { request_id: "A", batch_id: "Q1" },
   { request_id: "B", batch_id: undefined },
 ];
 for (const ids of requests) {
-  const request = worker.scope(ids);
+  const request = requestScope(ids);
   queue.push(() => request.run(() => send(ids.request_id)));
 }
 function drainFrom(trigger: { request_id: string } | { batch_id: string }) {

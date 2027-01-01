@@ -1,7 +1,7 @@
 import { basename, extname } from "node:path";
 import { types } from "node:util";
 import type { Flush } from "./adapters.js";
-import { context, type Scope, type ScopeFields, scope } from "./context.js";
+import { context, type Fields, type Scope, scope } from "./context.js";
 import { warn } from "./diagnostics.js";
 import { caughtValue } from "./errors.js";
 import type { Body, Event, EventBody, Sink, Source, Value } from "./index.js";
@@ -15,25 +15,10 @@ import {
 } from "./runtime.js";
 import { attach, checkSink, finish, select, snapshot } from "./sinks.js";
 
-type Data<T> = T extends Value
-  ? T
-  : T extends (...args: never[]) => unknown
-    ? never
-    : T extends object
-      ? { [K in keyof T]: Data<T[K]> }
-      : never;
-
-/** @inline */
-type Input<T, Extra = never> = T extends readonly unknown[] | ((...args: never[]) => unknown)
-  ? never
-  : {
-      [K in keyof T]: Data<T[K]> | Extra;
-    };
-
 /** Configure an emitter with explicit source fields and a destination. */
 export interface Options<T extends object = Source> {
   /** Source fields to include on every event from this emitter. */
-  source: T & Input<T>;
+  source: Source<T>;
   /** Destination for accepted records. */
   sink: Sink;
 }
@@ -165,7 +150,7 @@ export interface Emitter {
    * await app.shutdown();
    * ```
    */
-  event<T extends object>(name: string, body?: T & Input<T, Error>): void;
+  event<T extends object>(name: string, body?: EventBody<T>): void;
   /**
    * Select this emitter for the callback while keeping the context active at run time.
    *
@@ -196,7 +181,7 @@ export interface Emitter {
    * await app.shutdown();
    * ```
    */
-  scope<F extends object>(...fields: [] | [ScopeFields<F>]): Scope;
+  scope<F extends object | undefined>(...args: [] | [fields: Fields<F>]): Scope;
   /**
    * Wait for this emitter’s pending writes and keep it open.
    *
@@ -232,7 +217,7 @@ export interface Emitter {
 }
 
 function handle(app: Output): Emitter {
-  function emit<T extends object>(name: string, body?: T & Input<T, Error>) {
+  function emit<T extends object>(name: string, body?: EventBody<T>) {
     app.emit(emit, name, body as EventBody);
   }
   return {
@@ -240,8 +225,8 @@ function handle(app: Output): Emitter {
     run<T>(work: () => T): T {
       return runtime.local.run(app, work);
     },
-    scope<F extends object>(...fields: [] | [ScopeFields<F>]) {
-      return runtime.local.run(app, () => scope(...fields));
+    scope<F extends object | undefined>(...args: [] | [fields: Fields<F>]) {
+      return runtime.local.run(app, () => scope<F>(...args));
     },
     flush: app.flush,
     shutdown: app.shutdown,
@@ -318,7 +303,7 @@ export function init<T extends object>(options: Options<T> | string, sink?: Sink
  * await mtel.shutdown();
  * ```
  */
-export function event<T extends object>(name: string, body?: T & Input<T, Error>): void {
+export function event<T extends object>(name: string, body?: EventBody<T>): void {
   current()?.emit(event, name, body as EventBody);
 }
 

@@ -4,7 +4,8 @@
  */
 
 import type { Writable } from "node:stream";
-import { LogStream } from "./adapters.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { LogStream, winstonScope } from "./adapters.js";
 import type { Emitter } from "./emitter.js";
 import { current } from "./runtime.js";
 
@@ -25,4 +26,29 @@ export function logStream(app?: Emitter): Writable {
   if (!app) return new LogStream(current);
   const bound = app.run(current);
   return new LogStream(() => bound);
+}
+
+/**
+ * Pass this object directly as Winston defaultMeta to capture the active context and emitter before buffering.
+ * A custom formatter must preserve symbol properties. Supply existing defaults as the argument.
+ *
+ * @example
+ * ```ts
+ * import winston from "winston";
+ * import { logStream, winstonContext } from "@monotelemetry/node/log";
+ * const logger = winston.createLogger({
+ *   defaultMeta: winstonContext({ component: "uploads" }),
+ *   transports: [new winston.transports.Stream({ stream: logStream() })],
+ * });
+ * logger.info("finished");
+ * logger.end();
+ * ```
+ */
+export function winstonContext(fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    ...fields,
+    get [winstonScope]() {
+      return AsyncLocalStorage.snapshot();
+    },
+  };
 }

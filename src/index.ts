@@ -15,7 +15,6 @@ export {
   type Sink,
   TerminalSink,
 } from "./sinks.js";
-export { TraceIdSink } from "./trace-id.js";
 
 /** A value accepted in a body or source, including nested objects and arrays. */
 export type Value<T = unknown> = unknown extends T

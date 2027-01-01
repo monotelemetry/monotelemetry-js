@@ -17,7 +17,7 @@ test("Express and fetch carry all eligible context across concurrent requests", 
     },
   });
   const app = express();
-  app.use(middleware);
+  app.use(middleware());
   app.use(express.json());
   app.post("/notify", async (req, res) => {
     await new Promise((resolve) => setImmediate(resolve));
@@ -70,7 +70,7 @@ test("an HTTP relay forwards new keys and preserves local and explicit fields", 
   const request = wrapFetch();
   const app = express();
   const baggage = [];
-  app.get("/inbox", middleware, (req, res) => {
+  app.get("/inbox", middleware(), (req, res) => {
     baggage.push(req.get("baggage"));
     emitter.event("inbox.opened");
     res.json(mtel.context());
@@ -78,7 +78,7 @@ test("an HTTP relay forwards new keys and preserves local and explicit fields", 
   app.get(
     "/publish",
     (req, res, next) => mtel.scope({ user_id: "local" }).run(next),
-    middleware,
+    middleware(),
     async (req, res) => {
       emitter.event("comment.accepted");
       const downstream = await mtel
@@ -149,7 +149,7 @@ test("disconnects keep each HTTP request's IDs and local emitter", { timeout: 10
   });
   const ids = ["R1", "R2"];
   const closed = new Map(ids.map((id) => [id, Promise.withResolvers()]));
-  app.use(middleware);
+  app.use(middleware());
   app.get("/:id", (req, res) => {
     const { id } = req.params;
     const removed = () => emitter.event("removed", { id });
@@ -201,7 +201,7 @@ test("disconnects keep each HTTP request's IDs and local emitter", { timeout: 10
 
 test("a streamed POST keeps its IDs across separately delivered chunks", { timeout: 10000 }, async (t) => {
   const app = express();
-  app.use(middleware);
+  app.use(middleware());
   const first = Promise.withResolvers();
   app.post("/", (req, res) => {
     const ids = [];
@@ -228,4 +228,10 @@ test("a streamed POST keeps its IDs across separately delivered chunks", { timeo
   let body = "";
   for await (const chunk of res) body += chunk;
   assert.deepEqual(JSON.parse(body), ["R7", "R7", "R7"]);
+});
+
+test("redirect policy is independent of active fields", async () => {
+  const request = wrapFetch(async (_, init) => new Response(init.redirect));
+  assert.equal(await (await request("https://example.test")).text(), "error");
+  assert.equal(await (await request("https://example.test", { redirect: "manual" })).text(), "manual");
 });

@@ -78,6 +78,8 @@ export type Flush = () => Promise<void>;
 type WriteCallback = (error?: Error | null) => void;
 type Entry = { emitter: Emitter; record: Event; resume: ReturnType<typeof AsyncLocalStorage.snapshot> };
 
+export const winstonScope = Symbol.for("@monotelemetry/node.winston.scope");
+
 export class LogStream extends Writable {
   readonly #decoder = new StringDecoder();
   #partial?: { text: string; resume: ReturnType<typeof AsyncLocalStorage.snapshot> };
@@ -88,7 +90,8 @@ export class LogStream extends Writable {
 
   #entries(chunk: unknown, final = false): Entry[] {
     if (typeof chunk !== "string" && !(chunk instanceof Uint8Array)) {
-      const entry = this.#entry(chunk);
+      const resume = (chunk as Record<PropertyKey, unknown> | undefined)?.[winstonScope];
+      const entry = typeof resume === "function" ? resume(() => this.#entry(chunk)) : this.#entry(chunk);
       return entry ? [entry] : [];
     }
     const input = typeof chunk === "string" ? chunk : this.#decoder.write(chunk);

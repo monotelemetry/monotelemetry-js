@@ -1,3 +1,4 @@
+import { TraceIdSink } from "@monotelemetry/node/tracecontext";
 import { logStream } from "@monotelemetry/node/log";
 import * as wire from "@monotelemetry/node/propagation";
 import assert from "node:assert/strict";
@@ -1121,7 +1122,7 @@ test("TraceIdSink preserves the captured span's own trace ID", async () => {
   const records = [];
   const app = mtel.createEmitter({
     source: { service: "comments" },
-    sink: new mtel.TraceIdSink({
+    sink: new TraceIdSink({
       emit(record) {
         records.push(record);
       },
@@ -1287,4 +1288,41 @@ test("non-string messages and unknown levels remain ordinary log attributes", as
   assert.equal(logs[0].severityNumber, undefined);
   assert.deepEqual(logs[0].attributes["body.message"], { count: 3 });
   assert.equal(logs[0].attributes["body.level"], "custom");
+});
+
+test("Winston captures request identity before logger and transport buffers", async () => {
+  const { winstonContext } = await import("@monotelemetry/node/log");
+  const { once } = await import("node:events");
+  const output = [];
+  const received = Promise.withResolvers();
+  const apps = ["a", "b"].map((service) =>
+    mtel.createEmitter({
+      source: { service },
+      sink: {
+        emit(record) {
+          output.push(record);
+          if (output.length === 65) received.resolve();
+        },
+      },
+    }),
+  );
+  const stream = logStream();
+  const transport = new winston.transports.Stream({ stream });
+  const log = transport.log.bind(transport);
+  transport.log = (info, done) => setImmediate(() => log(info, done));
+  const logger = winston.createLogger({ defaultMeta: winstonContext(), transports: [transport] });
+  const child = logger.child({ source: "worker" });
+  for (let i = 0; i < 65; i++) {
+    apps[i % 2].run(() => mtel.scope({ request: String(i) }).run(() => child.info(String(i))));
+  }
+  await received.promise;
+  const finished = once(logger, "finish");
+  logger.end();
+  await finished;
+  await Promise.all(apps.map((app) => app.shutdown()));
+  assert.equal(output.length, 65);
+  for (const record of output) {
+    assert.equal(record.body.message, record.context.request);
+    assert.equal(record.source.service, Number(record.body.message) % 2 ? "b" : "a");
+  }
 });

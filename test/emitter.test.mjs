@@ -1,3 +1,4 @@
+import { TraceIdSink } from "@monotelemetry/node/tracecontext";
 import { logStream } from "@monotelemetry/node/log";
 import * as wire from "@monotelemetry/node/propagation";
 import assert from "node:assert/strict";
@@ -339,7 +340,7 @@ test("filters run at the right stage and fan-out isolates each branch", async ()
   const app = mtel.createEmitter({
     source: { service: "comments" },
     sink: new mtel.MultiSink(
-      new mtel.TraceIdSink(
+      new TraceIdSink(
         mtel.FilterSink.byName(
           {
             emit(row) {
@@ -404,7 +405,7 @@ test("direct filter delivery respects the record's JSON representation", async (
 
 test("nested filters check the name once before reading the body", async () => {
   const calls = [];
-  const sink = new mtel.TraceIdSink(
+  const sink = new TraceIdSink(
     mtel.FilterSink.byEvent(
       mtel.FilterSink.byName(
         {

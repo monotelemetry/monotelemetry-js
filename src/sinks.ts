@@ -185,7 +185,8 @@ export abstract class Wrapper extends Router {
    * @example
    * ```ts
    * import * as mtel from "@monotelemetry/node";
-   * const sink = new mtel.TraceIdSink(new mtel.TerminalSink());
+   * import { TraceIdSink } from "@monotelemetry/node/tracecontext";
+   * const sink = new TraceIdSink(new mtel.TerminalSink());
    * ```
    */
   constructor(sink: Sink) {
@@ -206,7 +207,8 @@ export abstract class Wrapper extends Router {
    * @example
    * ```ts
    * import * as mtel from "@monotelemetry/node";
-   * const sink = new mtel.TraceIdSink(new mtel.TerminalSink());
+   * import { TraceIdSink } from "@monotelemetry/node/tracecontext";
+   * const sink = new TraceIdSink(new mtel.TerminalSink());
    * console.log(sink.enabled("file.uploaded"));
    * ```
    */

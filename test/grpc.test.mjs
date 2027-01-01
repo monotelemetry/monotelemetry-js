@@ -1,3 +1,4 @@
+import { TraceIdSink } from "@monotelemetry/node/tracecontext";
 import * as wire from "@monotelemetry/node/propagation";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -164,7 +165,7 @@ test("responses on one channel restore the caller's scope on success and failure
   const rows = [];
   const emitter = mtel.createEmitter({
     source: {},
-    sink: new mtel.TraceIdSink({
+    sink: new TraceIdSink({
       emit(row) {
         rows.push(row);
       },

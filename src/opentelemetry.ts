@@ -194,7 +194,9 @@ export class OpenTelemetrySink implements Sink {
    * await processor.shutdown();
    * ```
    */
-  static fromProcessor(processor: LogRecordProcessor) {
+  static fromProcessor(
+    processor: LogRecordProcessor,
+  ): Sink & { flush(): Promise<void>; shutdown(): Promise<void> } {
     const { resourceFromAttributes } =
       require("@opentelemetry/resources") as typeof import("@opentelemetry/resources");
     const { LoggerProvider: SdkLoggerProvider } =

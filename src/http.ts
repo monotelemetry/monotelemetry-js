@@ -6,7 +6,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import type { IncomingHttpHeaders } from "node:http";
-import { inject, receive } from "./propagation.js";
+import { inject, receive, type Protocols } from "./propagation.js";
 
 const lifecycle = new Set([
   "aborted",
@@ -59,17 +59,19 @@ function bindLifecycle(stream: unknown) {
  * import * as mtel from "@monotelemetry/node";
  * import * as transport from "@monotelemetry/node/http";
  * const request = { headers: { baggage: "file_id=F42" } };
- * transport.middleware(request, {}, () => console.log(mtel.context()));
+ * transport.middleware()(request, {}, () => console.log(mtel.context()));
  * ```
  */
-export function middleware(req: { headers: IncomingHttpHeaders }, res: unknown, next: () => void) {
-  bindLifecycle(req);
-  bindLifecycle(res);
-  receive(req.headers).run(next);
+export function middleware(protocols: Protocols = {}) {
+  return (req: { headers: IncomingHttpHeaders }, res: unknown, next: () => void) => {
+    bindLifecycle(req);
+    bindLifecycle(res);
+    receive(req.headers, protocols).run(next);
+  };
 }
 
 /**
- * Wrap fetch for trusted destinations. Propagated requests reject automatic redirects.
+ * Wrap fetch for trusted destinations. Automatic redirects are rejected even without active context. Set redirect to "manual" to inspect a redirect.
  *
  * @example
  * ```ts
@@ -82,12 +84,10 @@ export function middleware(req: { headers: IncomingHttpHeaders }, res: unknown, 
  * console.log(await reply.text());
  * ```
  */
-export function wrapFetch(client: typeof fetch = globalThis.fetch): typeof fetch {
+export function wrapFetch(client: typeof fetch = globalThis.fetch, protocols: Protocols = {}): typeof fetch {
   return (input, init) => {
     const request = input instanceof Request ? input : undefined;
-    const headers = inject(init?.headers ?? request?.headers);
-    if (!headers.has("baggage") && !headers.has("traceparent") && !headers.has("tracestate"))
-      return client(input, init);
+    const headers = inject(init?.headers ?? request?.headers, protocols);
     const mode = init?.redirect ?? request?.redirect;
     return client(input, {
       ...init,

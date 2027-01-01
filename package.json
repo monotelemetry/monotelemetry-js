@@ -44,6 +44,10 @@
       "types": "./dist/grpc.d.ts",
       "default": "./dist/grpc.js"
     },
+    "./tracecontext": {
+      "types": "./dist/tracecontext.d.ts",
+      "default": "./dist/tracecontext.js"
+    },
     "./http": {
       "types": "./dist/http.d.ts",
       "default": "./dist/http.js"

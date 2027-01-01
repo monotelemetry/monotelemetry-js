@@ -1,3 +1,4 @@
+import { TraceIdSink } from "@monotelemetry/node/tracecontext";
 import * as wire from "@monotelemetry/node/propagation";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -12,7 +13,7 @@ test("plain events and forwarding load no OpenTelemetry modules", async () => {
   const events = [];
   const app = mtel.createEmitter({
     source: {},
-    sink: new mtel.TraceIdSink({
+    sink: new TraceIdSink({
       emit(row) {
         events.push(row);
       },
@@ -63,7 +64,7 @@ test("request scopes relay trace headers without persisting them", async () => {
   });
   const b = mtel.createEmitter({
     source,
-    sink: new mtel.TraceIdSink({
+    sink: new TraceIdSink({
       emit(row) {
         recorded.push(row);
       },
@@ -124,7 +125,7 @@ test("invalid headers don't become parents, and explicit IDs win", () => {
   wire.receive({ traceparent: parent, tracestate: "k=1,k=2" }).run(() => {
     assert.deepEqual(Object.fromEntries(wire.inject()), { traceparent: parent });
     const records = [];
-    const sink = new mtel.TraceIdSink({
+    const sink = new TraceIdSink({
       emit(event) {
         records.push(event);
       },
@@ -277,7 +278,7 @@ test("a snapshot restores its incoming headers and emitter without changing the 
           plain.push(event);
         },
       },
-      new mtel.TraceIdSink({
+      new TraceIdSink({
         emit(event) {
           traced.push(event);
         },
@@ -287,7 +288,7 @@ test("a snapshot restores its incoming headers and emitter without changing the 
           active.push(event);
         },
       }),
-      new mtel.TraceIdSink(
+      new TraceIdSink(
         new otel.SpanContextSink({
           emit(event) {
             first.push(event);
@@ -295,7 +296,7 @@ test("a snapshot restores its incoming headers and emitter without changing the 
         }),
       ),
       new otel.SpanContextSink(
-        new mtel.TraceIdSink({
+        new TraceIdSink({
           emit(event) {
             second.push(event);
           },
@@ -344,4 +345,16 @@ test("a snapshot restores its incoming headers and emitter without changing the 
     assert.deepEqual(events[2].context, { post_id: "P42", span_id: "other" });
     assert.deepEqual(events[3].context, active[0].context);
   }
+});
+
+test("each protocol can be switched off independently", () => {
+  const source = { baggage: "a=b", traceparent: parent };
+  wire.receive(source).run(() => {
+    assert.deepEqual([...wire.inject(undefined, { traceContext: false })], [["baggage", "a=b"]]);
+    assert.deepEqual([...wire.inject(undefined, { baggage: false })], [["traceparent", parent]]);
+  });
+  wire
+    .receive(source, { traceContext: false })
+    .run(() => assert.equal(wire.inject().has("traceparent"), false));
+  wire.receive(source, { baggage: false }).run(() => assert.equal(wire.inject().has("baggage"), false));
 });

@@ -10,6 +10,14 @@ import { capture, context, metadata, type Fields, type Scope } from "./context.j
 import { forwarded, type Remote } from "./runtime.js";
 
 /** @inline */
+/** Choose which headers this transport handles. Both protocols are enabled by default. */
+export interface Protocols {
+  /** Read or write W3C Baggage. */
+  readonly baggage?: boolean;
+  /** Read or write traceparent and tracestate as a pair. */
+  readonly traceContext?: boolean;
+}
+
 type Carrier = Headers | IncomingHttpHeaders;
 type Initial = ConstructorParameters<typeof Headers>[0];
 const token = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
@@ -129,12 +137,17 @@ function baggage(previous: string | null): string | undefined {
  * console.log(headers.get("baggage"));
  * ```
  */
-export function inject(initial?: Initial): Headers {
+export function inject(initial?: Initial, protocols: Protocols = {}): Headers {
   const headers = new Headers(initial);
-  const value = baggage(headers.get("baggage"));
+  const value = protocols.baggage !== false && baggage(headers.get("baggage"));
   if (value) headers.set("baggage", value);
   const remote = forwarded.getStore();
-  if (remote && !headers.has("traceparent") && !headers.has("tracestate")) {
+  if (
+    protocols.traceContext !== false &&
+    remote &&
+    !headers.has("traceparent") &&
+    !headers.has("tracestate")
+  ) {
     headers.set("traceparent", remote.parent);
     if (remote.state) headers.set("tracestate", remote.state);
   }
@@ -154,8 +167,15 @@ export function inject(initial?: Initial): Headers {
  * incoming.run(() => console.log(mtel.context().file_id));
  * ```
  */
-export function receive(headers: Carrier): Scope {
+export function receive(headers: Carrier, protocols: Protocols = {}): Scope {
   const annotations = new Map(metadata());
-  const fields = Object.freeze({ ...context(), ...decode(headers, annotations) });
-  return capture(fields, remoteFrom(headers), annotations.size ? annotations : undefined);
+  const fields = Object.freeze({
+    ...context(),
+    ...(protocols.baggage !== false && decode(headers, annotations)),
+  });
+  return capture(
+    fields,
+    protocols.traceContext === false ? forwarded.getStore() : remoteFrom(headers),
+    annotations.size ? annotations : undefined,
+  );
 }

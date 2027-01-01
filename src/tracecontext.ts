@@ -1,3 +1,8 @@
+/**
+ * Correlate events with incoming W3C headers without creating spans.
+ * @packageDocumentation
+ */
+
 import type { Event } from "./index.js";
 import { forwarded } from "./runtime.js";
 import { prepare, Wrapper } from "./sinks.js";
@@ -8,7 +13,8 @@ import { prepare, Wrapper } from "./sinks.js";
  * @example
  * ```ts
  * import * as mtel from "@monotelemetry/node";
- * const sink = new mtel.TraceIdSink(new mtel.TerminalSink());
+ * import { TraceIdSink } from "@monotelemetry/node/tracecontext";
+ * const sink = new TraceIdSink(new mtel.TerminalSink());
  * const app = mtel.createEmitter({ source: {}, sink });
  * const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
  * import { receive } from "@monotelemetry/node/propagation";

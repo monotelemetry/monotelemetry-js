@@ -1,3 +1,4 @@
+import { TraceIdSink } from "@monotelemetry/node/tracecontext";
 import * as wire from "@monotelemetry/node/propagation";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -28,7 +29,7 @@ test("database delivery preserves incoming IDs without loading OpenTelemetry", a
   });
   const app = mtel.createEmitter({
     source: {},
-    sink: new mtel.TraceIdSink(new mtel.MultiSink(postgres, new ScopeDBSink(client))),
+    sink: new TraceIdSink(new mtel.MultiSink(postgres, new ScopeDBSink(client))),
   });
   const id = "a".repeat(32);
   const traceparent = "00-" + id + "-" + "b".repeat(16) + "-01";

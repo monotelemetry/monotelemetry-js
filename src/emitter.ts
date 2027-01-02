@@ -1,6 +1,5 @@
 import { basename, extname } from "node:path";
 import { types } from "node:util";
-import type { Flush } from "./adapters.js";
 import { context, type Fields, type Scope, scope } from "./context.js";
 import { warn } from "./diagnostics.js";
 import { caughtValue } from "./errors.js";
@@ -13,7 +12,7 @@ import {
   reporting,
   runtime,
 } from "./runtime.js";
-import { attach, checkSink, finish, select, snapshot } from "./sinks.js";
+import { attach, checkSink, finish, select, snapshot, snapshotSource } from "./sinks.js";
 
 /** Configure an emitter with explicit source fields and a destination. */
 export interface Options<T extends object = Source> {
@@ -40,20 +39,25 @@ function origin(source: Source, emit: Emit): Source {
 }
 
 function eventBody(body: EventBody): Body {
-  const fields = { ...body };
-  for (const key of Object.keys(fields)) {
-    const value = fields[key];
-    if (types.isNativeError(value)) fields[key] = caughtValue(value);
+  const fields: Record<string, Value> = Object.create(null);
+  for (const key of Object.keys(body)) {
+    try {
+      const value = body[key];
+      fields[key] = types.isNativeError(value) ? caughtValue(value) : value;
+    } catch (error) {
+      if (key === "toJSON") throw error;
+      warn("could not read an event field", error);
+      fields[key] = null;
+    }
   }
-  return fields as Body;
+  return fields;
 }
 
 function emitter<T extends object>(options: Options<T>): Output {
   const { sink } = options;
   checkSink(sink);
-  const source = Object.freeze(snapshot((options.source ?? {}) as Source));
+  const source = Object.freeze(snapshotSource((options.source ?? {}) as Source));
   const outputs = attach(sink);
-  const processors = new Set<Set<Flush>>();
   const pendingWrites = new Set<Promise<void>>();
   let closing: Promise<void> | undefined;
 
@@ -75,14 +79,12 @@ function emitter<T extends object>(options: Options<T>): Output {
       warn("dropped an event because the emitter is closed");
       return;
     }
-    return reporting.run({}, () => select(sink, name));
+    return reporting.run(true, () => select(sink, name));
   }
 
   async function drain(action: "flush" | "shutdown") {
-    for (const pending of processors) pending.delete(flush);
-    processors.clear();
     if (pendingWrites.size) await Promise.all(pendingWrites);
-    await reporting.run({}, () => finish(outputs, action));
+    await reporting.run(true, () => finish(outputs, action));
   }
 
   function flush() {
@@ -94,7 +96,7 @@ function emitter<T extends object>(options: Options<T>): Output {
       const target = destination(name);
       if (!target || closing) return;
       const fields = context();
-      reporting.run(this.delivery ?? {}, () =>
+      reporting.run(true, () =>
         write(target, {
           time: new Date().toISOString(),
           name,
@@ -115,7 +117,7 @@ function emitter<T extends object>(options: Options<T>): Output {
       try {
         const target = destination(name);
         if (!target || closing) return;
-        reporting.run(this.delivery ?? {}, () =>
+        reporting.run(true, () =>
           write(target, { time, name, body, source: { ...captured, ...source }, context }),
         );
       } catch (error) {
@@ -123,11 +125,6 @@ function emitter<T extends object>(options: Options<T>): Output {
       }
     },
     flush,
-    track(pending: Set<Flush>) {
-      if (closing) return;
-      pending.add(flush);
-      processors.add(pending);
-    },
     shutdown() {
       return (closing ??= drain("shutdown"));
     },
@@ -258,6 +255,7 @@ export function createEmitter<T extends object>(options: Options<T>): Emitter {
 
 /**
  * Install the process default once and return its handle. The service becomes a source field.
+ * A second call throws, even after shutdown. Use `createEmitter` for independent outputs.
  *
  * @example
  * ```ts
@@ -270,6 +268,7 @@ export function createEmitter<T extends object>(options: Options<T>): Emitter {
 export function init(service: string, sink: Sink): Emitter;
 /**
  * Install the process default with explicit source fields and a sink.
+ * A second call throws, even after shutdown. Use `createEmitter` for independent outputs.
  *
  * @example
  * ```ts

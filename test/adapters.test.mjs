@@ -179,7 +179,7 @@ test("a queued failure and its Pino log keep the submitting request, not the cal
   ]);
 });
 
-test("a shared span processor flushes the emitters used at span end", async (t) => {
+test("a shared span processor delivers to the emitter active at span end", async (t) => {
   const { logs, endpoint } = await collector(t);
   const output = collectorSink(t, endpoint);
   const worker = mtel.createEmitter({ source: { service: "worker" }, sink: output.sink });
@@ -188,8 +188,7 @@ test("a shared span processor flushes the emitters used at span end", async (t) 
   const tracer = provider.getTracer("files");
   const span = worker.run(() => tracer.startSpan("index"));
   worker.run(() => tracer.startSpan("check").end());
-  await provider.forceFlush();
-  await output.flush();
+  await worker.flush();
   assert.deepEqual(
     logs.map((r) => r.eventName),
     ["span"],
@@ -199,7 +198,7 @@ test("a shared span processor flushes the emitters used at span end", async (t) 
     span.end();
   });
   await provider.shutdown();
-  await output.flush();
+  await audit.flush();
   assert.deepEqual(
     logs.slice(1).map((r) => r.eventName),
     ["span", "indexed"],
@@ -208,7 +207,7 @@ test("a shared span processor flushes the emitters used at span end", async (t) 
   await Promise.all([worker.shutdown(), audit.shutdown()]);
 });
 
-test("processors still flush the bound or active emitter when only logs were written", async (t) => {
+test("log streams deliver to the bound or active emitter independently of span capture", async (t) => {
   const { logs, endpoint } = await collector(t);
   const output = collectorSink(t, endpoint);
   const worker = mtel.createEmitter({
@@ -225,9 +224,7 @@ test("processors still flush the bound or active emitter when only logs were wri
       stream.write('{"msg":""}');
       stream.end('{"msg":"last"}');
     });
-    if (app) await provider.forceFlush();
-    else await worker.run(() => provider.forceFlush());
-    await output.flush();
+    await worker.flush();
     assert.deepEqual(
       logs.splice(0).map((r) => r.body.stringValue),
       ["first", "job.queued", "", "last"],
@@ -237,32 +234,38 @@ test("processors still flush the bound or active emitter when only logs were wri
   await worker.shutdown();
 });
 
-test("processor shutdown waits for a flush in progress without closing the emitter", async () => {
-  const gate = Promise.withResolvers();
-  const calls = [];
-  const worker = mtel.createEmitter({
-    source: { service: "worker" },
-    sink: {
-      emit() {},
-      async flush() {
-        calls.push("start");
-        await gate.promise;
-        calls.push("finish");
+test("the application owns emitter flush and shutdown even with a span processor", async () => {
+  for (const bound of [false, true]) {
+    const calls = [];
+    const worker = mtel.createEmitter({
+      source: {},
+      sink: {
+        emit(event) {
+          calls.push(event.name);
+        },
+        async flush() {
+          calls.push("flush");
+        },
+        async shutdown() {
+          calls.push("close");
+        },
       },
-      async shutdown() {
-        calls.push("close");
-      },
-    },
-  });
-  const provider = new TracerProvider({ spanProcessors: [spanProcessor()] });
-  worker.run(() => provider.getTracer("files").startSpan("index").end());
-  const flushing = provider.forceFlush();
-  const closing = provider.shutdown().then(() => calls.push("shutdown"));
-  setImmediate(gate.resolve);
-  await Promise.all([flushing, closing]);
-  assert.deepEqual(calls, ["start", "finish", "shutdown"]);
-  await worker.shutdown();
-  assert.equal(calls.at(-1), "close");
+    });
+    const processor = spanProcessor(bound ? worker : undefined);
+    const provider = new TracerProvider({ spanProcessors: [processor] });
+    await worker.run(async () => {
+      await provider.forceFlush();
+      provider.getTracer("files").startSpan("index").end();
+      await provider.forceFlush();
+      await provider.shutdown();
+      mtel.event("still.open");
+    });
+    assert.deepEqual(calls, ["span", "still.open"]);
+    await worker.flush();
+    assert.deepEqual(calls, ["span", "still.open", "flush"]);
+    await worker.shutdown();
+    assert.equal(calls.at(-1), "close");
+  }
 });
 
 test("Pino, Winston and recorded span events share the OTLP exporter without feeding back into it", async (t) => {
@@ -346,15 +349,14 @@ test("Pino, Winston and recorded span events share the OTLP exporter without fee
     ),
   );
   logger.warn("missing C11");
-  await provider.forceFlush();
-  await output.flush();
-  await auditOutput.flush();
+  await mtel.flush();
+  await audit.flush();
   assert.equal(requests, 2);
   assert.deepEqual(
     records.map((record) => record.name),
-    ["comment.posted", "span", "review.started", "span", "log", "log"],
+    ["comment.posted", "span", "review.started", "span", "log"],
   );
-  assert.equal(records.at(-1).body.message, "sending to collector");
+  assert.equal(records.at(-1).body.message, "missing C11");
   assert.equal(records[2].time, "2023-11-14T22:13:20.123456789Z");
   assert.equal(logs.length, 6);
   const events = Object.fromEntries(logs.map((log) => [log.eventName, log]));
@@ -1198,7 +1200,7 @@ test("recorded IDs win as a pair and source.trace_flags is ordinary data", async
   assert.equal(logs[1].attributes["context.trace_id"], active.traceId);
 });
 
-test("replaying JSON respects captured and edited span fields under another span", async (t) => {
+test("export uses captured span IDs and preserves edited fields", async (t) => {
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   t.after(() => context.disable());
   const events = [];
@@ -1220,19 +1222,22 @@ test("replaying JSON respects captured and edited span fields under another span
       },
     }),
   );
-  tracer.startActiveSpan("other", (other) => {
+  tracer.startActiveSpan("other", {}, trace.setSpan(ROOT_CONTEXT, original), (other) => {
+    assert.equal(other.spanContext().traceId, original.spanContext().traceId);
     for (const event of JSON.parse(JSON.stringify(events))) {
       event.source.component = "edited";
       event.time = "1970-01-01T01:00:01.123456+01:00";
       sink.emit(event);
-      delete event.context.span_id;
-      sink.emit(event);
+      if (event.name === "span") {
+        delete event.context.span_id;
+        sink.emit(event);
+      }
     }
     other.end();
   });
   await provider.shutdown();
   await app.shutdown();
-  assert.equal(logs.length, 4);
+  assert.equal(logs.length, 3);
   for (const [i, { name, version, row }] of logs.entries()) {
     if (row.eventName === "span") {
       assert.equal(name, "edited");
@@ -1247,7 +1252,7 @@ test("replaying JSON respects captured and edited span fields under another span
     assert.deepEqual(row.timestamp, [1, 123456000]);
     assert.equal(
       trace.getSpanContext(row.context)?.spanId,
-      i % 2 === 0 ? original.spanContext().spanId : undefined,
+      i === 1 ? undefined : original.spanContext().spanId,
     );
   }
 });

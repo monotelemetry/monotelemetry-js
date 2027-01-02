@@ -1,20 +1,92 @@
 /**
- * Append events to an existing ScopeDB table through the scopedb client.
+ * Append events to a ScopeDB table through the scopedb client.
  * @packageDocumentation
  */
 
-import type { AppendStream, AppendStreamBuilder, Client } from "scopedb";
-import { batchSize, intervalMs, queueLimits, tableName, type DatabaseSinkOptions } from "./batch.js";
+import { readFile } from "node:fs/promises";
+import type { ScopeDBError, AppendStream, AppendStreamBuilder, Client, Table } from "scopedb";
+import {
+  batchSize,
+  eventFields,
+  intervalMs,
+  queueLimits,
+  tableName,
+  setupTable,
+  type CreateOptions,
+  type DatabaseSinkOptions,
+} from "./batch.js";
 import { warn } from "./diagnostics.js";
-import { currentDelivery, deliver } from "./runtime.js";
+import { encode } from "./sinks.js";
+import { deliver, delivery, immediateEncoders } from "./runtime.js";
 import type { Event, Sink } from "./index.js";
 
-/** Batch event records for an existing ScopeDB table. */
+/** Batch event records for a ScopeDB table. */
 export class ScopeDBSink implements Sink {
+  static {
+    immediateEncoders.add(this.prototype.emit);
+  }
+
+  readonly #name: string;
+  readonly #table: Table;
   readonly #builder: AppendStreamBuilder<"continue">;
   readonly #limits;
   readonly #streams = new Map<boolean, AppendStream<"continue">>();
   #shutdown?: Promise<void>;
+
+  /**
+   * Set autoCreateTable to create a missing table before the sink is returned.
+   * Existing tables keep their definitions. By default, the first write can fail
+   * if the table is missing. Setup errors reject the promise.
+   *
+   * @example
+   * ```ts
+   * import type { Client } from "scopedb";
+   * import { ScopeDBSink } from "@monotelemetry/node/scopedb";
+   * async function recordUpload(client: Client) {
+   *   const sink = await ScopeDBSink.create(client, { autoCreateTable: true });
+   *   await sink.shutdown();
+   * }
+   * ```
+   */
+  static async create(client: Client, options: CreateOptions = {}): Promise<ScopeDBSink> {
+    const { autoCreateTable = false, ...settings } = options;
+    const sink = new ScopeDBSink(client, settings);
+    await setupTable(autoCreateTable, async () => {
+      const name = sink.#name;
+      const catalog = sink.#table.catalog();
+      const path = `${__dirname}/../schemas/scopedb/catalog.json`;
+      const definition = { ...JSON.parse(await readFile(path, "utf8")), name };
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await catalog.get();
+          return;
+        } catch (error) {
+          const failure = error as ScopeDBError;
+          if (failure?.httpStatus !== 404 || failure.code !== "not_found") throw error;
+        }
+        if (attempt === 3) throw new Error("ScopeDB catalog changed during table creation");
+        const plan = await catalog.apply(definition, { dryRun: true });
+        if (plan.before !== null) return;
+        if (plan.destructive !== false || plan.after?.name !== name || !plan.version) {
+          throw new Error("Unexpected ScopeDB table creation plan");
+        }
+        try {
+          await catalog.apply(definition, { expectedVersion: plan.version });
+          return;
+        } catch (error) {
+          const failure = error as ScopeDBError;
+          if (
+            failure?.httpStatus !== 412 ||
+            failure.code !== "precondition_failed" ||
+            failure.catalogOutcome !== "rejected"
+          ) {
+            throw error;
+          }
+        }
+      }
+    });
+    return sink;
+  }
 
   /**
    * Use a caller-owned ScopeDB client. Drain the emitter before closing the client.
@@ -36,10 +108,11 @@ export class ScopeDBSink implements Sink {
     const { table = "events" } = options;
     this.#limits = queueLimits(options);
     const [name, schema, database] = tableName(table, 3).split(".").reverse();
-    this.#builder = client
-      .table(name!, { database, schema })
+    this.#name = name!;
+    this.#table = client.table(this.#name, { database, schema });
+    this.#builder = this.#table
       .appendStream({ failurePolicy: "continue" })
-      .maxBatchRows(batchSize)
+      .maxBatchRows(Math.min(batchSize, this.#limits.maxQueueSize))
       .flushIntervalMs(intervalMs)
       .channelCapacity(this.#limits.maxQueueSize)
       .maxBufferedBytes(this.#limits.maxBufferedBytes)
@@ -72,24 +145,18 @@ export class ScopeDBSink implements Sink {
       return;
     }
     try {
-      const run = currentDelivery();
+      const run = delivery.getStore();
       const guarded = !!run;
-      const row = {
-        time: record.time,
-        name: record.name,
-        body: record.body,
-        source: record.source,
-        context: record.context,
-      };
       let stream = this.#streams.get(guarded);
+      const pending = stream?.stats();
       const other = this.#streams.get(!guarded)?.stats();
+      if ((other?.pendingRows ?? 0) + (pending?.pendingRows ?? 0) >= this.#limits.maxQueueSize) {
+        warn("ScopeDB dropped an event because its queue is full (row limit)");
+        return;
+      }
+      const row = encode(eventFields(record), "ScopeDB");
       if (other?.pendingRows) {
-        const pending = stream?.stats();
-        if (other.pendingRows + (pending?.pendingRows ?? 0) >= this.#limits.maxQueueSize) {
-          warn("ScopeDB dropped an event because its queue is full (row limit)");
-          return;
-        }
-        const bytes = Buffer.byteLength(JSON.stringify(row)) + 1;
+        const bytes = Buffer.byteLength(row) + 1;
         if (other.pendingBytes + (pending?.pendingBytes ?? 0) + bytes > this.#limits.maxBufferedBytes) {
           warn("ScopeDB dropped an event because its queue is full (byte limit)");
           return;
@@ -99,7 +166,7 @@ export class ScopeDBSink implements Sink {
         stream = deliver(() => this.#builder.build(), run);
         this.#streams.set(guarded, stream);
       }
-      if (!stream.trySend(row)) warn("ScopeDB dropped an event before sending it");
+      if (!stream.trySend(JSON.parse(row))) warn("ScopeDB dropped an event before sending it");
     } catch (error) {
       warn("ScopeDB failed to enqueue an event", error);
     }

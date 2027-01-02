@@ -71,7 +71,7 @@ export function middleware(protocols: Protocols = {}) {
 }
 
 /**
- * Wrap fetch for trusted destinations. Automatic redirects are rejected even without active context. Set redirect to "manual" to inspect a redirect.
+ * Wrap fetch for trusted destinations. Only "manual" preserves the redirect response. All other modes, including "follow", use "error" even for same-origin redirects or requests without context.
  *
  * @example
  * ```ts

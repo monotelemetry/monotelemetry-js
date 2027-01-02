@@ -306,3 +306,41 @@ test("a filtered DuckDB writer drains after the direct emitter shuts down", asyn
   sink.emit({ time: new Date().toISOString(), name: "closed", body: {}, source: {}, context: {} });
   assert.match(stderr(), /sink is closed/);
 });
+
+test("DuckDB creates a qualified table once and preserves the owner's comment", async (t) => {
+  const db = await connect(t);
+  const options = { table: "main.custom", autoCreateTable: true };
+  assert.throws(() => new DuckDBSink(db, options), /create/);
+  await assert.rejects(DuckDBSink.create(db, { ...options, autoCreateTable: "false" }), TypeError);
+  await assert.rejects(DuckDBSink.create(db, { ...options, maxQueueSize: 0 }), RangeError);
+  const comment = "SELECT comment FROM duckdb_tables() WHERE table_name='custom'";
+  assert.deepEqual(await query(db, comment), []);
+  const app = mtel.createEmitter({ source: {}, sink: await DuckDBSink.create(db, options) });
+  app.event("test.written");
+  await app.shutdown();
+  assert.deepEqual(await query(db, comment), [["One row per MonoTelemetry event"]]);
+  await query(db, "COMMENT ON TABLE main.custom IS 'ours'");
+  await (await DuckDBSink.create(db, options)).shutdown();
+  assert.deepEqual(await query(db, comment), [["ours"]]);
+  assert.deepEqual(await query(db, "SELECT name FROM main.custom"), [["test.written"]]);
+});
+
+test("DuckDB concurrent setup on separate connections creates one table", async () => {
+  const db = await DuckDBInstance.create(":memory:");
+  const connections = [await db.connect(), await db.connect()];
+  try {
+    await Promise.all(
+      connections.map(async (conn) => {
+        const sink = await DuckDBSink.create(conn, { autoCreateTable: true });
+        await sink.shutdown();
+      }),
+    );
+    assert.deepEqual(
+      await query(connections[0], "SELECT comment FROM duckdb_tables() WHERE table_name='events'"),
+      [["One row per MonoTelemetry event"]],
+    );
+  } finally {
+    for (const connection of connections) connection.closeSync();
+    db.closeSync();
+  }
+});

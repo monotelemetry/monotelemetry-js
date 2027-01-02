@@ -1,16 +1,28 @@
+import { readFile } from "node:fs/promises";
+import { encode } from "./sinks.js";
 import { warn } from "./diagnostics.js";
-import { currentDelivery, deliver, type Delivery, immediateEncoders } from "./runtime.js";
+import { deliver, delivery, type Delivery, immediateEncoders } from "./runtime.js";
 import type { Event, Sink } from "./index.js";
 
 /** @inline */
 export interface QueueOptions {
-  /** Maximum queued events. Defaults to 8,192. */
+  /** Positive integer limit on events waiting or being written. Defaults to 8,192. */
   maxQueueSize?: number;
-  /** Maximum buffered bytes. Defaults to 16 MiB. */
+  /** Positive integer limit on buffered bytes. Defaults to 16 MiB. */
   maxBufferedBytes?: number;
 }
 
-export function queueLimits({ maxQueueSize = 8192, maxBufferedBytes = 16 * 1024 * 1024 }: QueueOptions) {
+/** @inline */
+export interface TableOptions extends QueueOptions {
+  /** Create a missing table before returning the sink. Defaults to false. */
+  autoCreateTable?: boolean;
+}
+
+export function queueLimits(options: QueueOptions) {
+  if ("autoCreateTable" in options && options.autoCreateTable) {
+    throw new TypeError("Use the async create() factory with autoCreateTable");
+  }
+  const { maxQueueSize = 8192, maxBufferedBytes = 16 * 1024 * 1024 } = options;
   if (!Number.isSafeInteger(maxQueueSize) || maxQueueSize <= 0)
     throw new RangeError("maxQueueSize must be a positive integer");
   if (!Number.isSafeInteger(maxBufferedBytes) || maxBufferedBytes <= 0)
@@ -20,7 +32,13 @@ export function queueLimits({ maxQueueSize = 8192, maxBufferedBytes = 16 * 1024 
 
 /** @inline */
 export interface DatabaseSinkOptions extends QueueOptions {
-  /** Existing destination table. Defaults to events. */
+  /** Destination table. Defaults to events. */
+  table?: string;
+}
+
+/** @inline */
+export interface CreateOptions extends TableOptions {
+  /** Destination table. Defaults to events. */
   table?: string;
 }
 
@@ -30,6 +48,20 @@ export function tableName(table: string, maxParts: number): string {
     throw new TypeError("Invalid table name");
   }
   return table;
+}
+
+export async function setupTable(enabled: boolean, create: () => Promise<void>) {
+  if (typeof enabled !== "boolean") throw new TypeError("autoCreateTable must be a boolean");
+  if (enabled) await deliver(create, delivery.getStore());
+}
+
+export async function schemaSQL(database: string, target: string) {
+  const sql = await readFile(`${__dirname}/../schemas/${database}/schema.sql`, "utf8");
+  return sql.replaceAll("events", target);
+}
+
+export function eventFields({ time, name, body, source, context }: Event): Event {
+  return { time, name, body, source, context };
 }
 
 export function jsonArray(rows: string[]): string {
@@ -88,13 +120,7 @@ export class BatchSink implements Sink {
     }
     let row, bytes;
     try {
-      row = JSON.stringify({
-        time: record.time,
-        name: record.name,
-        body: record.body,
-        source: record.source,
-        context: record.context,
-      });
+      row = encode(eventFields(record), this.constructor.name);
       bytes = Buffer.byteLength(row) + 1;
       if (bytes > this.#limits.maxBufferedBytes) {
         warn(`${this.constructor.name} dropped an oversized event (byte limit)`);
@@ -113,7 +139,7 @@ export class BatchSink implements Sink {
       warn(`${this.constructor.name} dropped an event because its queue is full (byte limit)`);
       return;
     }
-    const run = currentDelivery();
+    const run = delivery.getStore();
     if (this.#batch.length && this.#delivery !== run) this.#dispatch();
     this.#delivery = run;
     this.#batch.push(row);
@@ -148,7 +174,7 @@ export class BatchSink implements Sink {
   }
 
   /**
-   * Wait for pending batches while keeping the sink open.
+   * Wait for pending batches while keeping the sink open. Warn after 30 seconds and keep waiting.
    *
    * @example
    * ```ts
@@ -161,24 +187,18 @@ export class BatchSink implements Sink {
   async flush(): Promise<void> {
     if (this.#shutdown) return this.#shutdown;
     if (this.#batch.length) this.#dispatch();
-    let timer: NodeJS.Timeout | undefined;
+    const timer = setTimeout(() => {
+      warn(`${this.constructor.name} still waiting for pending writes after 30 seconds`);
+    }, 30_000);
     try {
-      await Promise.race([
-        this.#writes,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(() => {
-            warn(`${this.constructor.name} timed out waiting for pending writes`);
-            resolve();
-          }, 30_000);
-        }),
-      ]);
+      await this.#writes;
     } finally {
       clearTimeout(timer);
     }
   }
 
   /**
-   * Stop accepting records and drain batches before closing the client.
+   * Stop accepting records and wait for pending batches. Close the caller-owned client afterwards.
    *
    * @example
    * ```ts

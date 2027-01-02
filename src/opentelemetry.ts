@@ -10,14 +10,14 @@ import { levelNames } from "./adapters.js";
 import type { Body, Event, Sink, Source, Value } from "./index.js";
 import { delivery } from "./runtime.js";
 import { prepare, Wrapper } from "./sinks.js";
-import { traceContext, tracingSuppressed, withoutTracing, withSpanIds } from "./trace.js";
+import { spanSummary, traceContext, tracingSuppressed, withoutTracing, withSpanIds } from "./trace.js";
 
-export { type SpanProcessor, spanProcessor } from "./spans.js";
+export { type RecordedSpan, type SpanProcessor, spanProcessor } from "./spans.js";
 
 /** Fill missing context.trace_id and context.span_id unless either conflicts with the active span. */
 export class SpanContextSink extends Wrapper {
   /**
-   * Wrap a sink to copy the active span’s IDs at delivery.
+   * Copy the active span’s IDs without changing tracing of database writes.
    *
    * @example
    * ```ts
@@ -34,7 +34,7 @@ export class SpanContextSink extends Wrapper {
   override [prepare](name: string) {
     const target = super[prepare](name);
     if (!target) return;
-    return { emit: (record: Event) => delivery.run(withoutTracing, () => target.emit(this.#enrich(record))) };
+    return { emit: (record: Event) => target.emit(this.#enrich(record)) };
   }
 
   #enrich(record: Event) {
@@ -43,6 +43,40 @@ export class SpanContextSink extends Wrapper {
     if (!span) return record;
     const context = withSpanIds(record.context, span);
     return context === record.context ? record : { ...record, context };
+  }
+}
+
+/** Suppress OpenTelemetry tracing of database writes without adding span IDs.
+ * Without `@opentelemetry/core` or an active context manager, writes proceed without suppression.
+ * The emitter manages the wrapped sink. Setup queries run before wrapping and can still be traced.
+ */
+export class SuppressTracingSink extends Wrapper {
+  /**
+   * Wrap a database sink. Compose with SpanContextSink to also copy the active IDs.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * import { SuppressTracingSink } from "@monotelemetry/node/opentelemetry";
+   * import { PostgresSink } from "@monotelemetry/node/postgres";
+   * import type { Pool } from "pg";
+   * async function record(pool: Pool) {
+   *   const output = new SuppressTracingSink(new PostgresSink(pool));
+   *   const app = mtel.createEmitter({ source: { service: "uploads" }, sink: output });
+   *   app.event("file.uploaded");
+   *   await app.shutdown();
+   * }
+   * ```
+   */
+  constructor(sink: Sink) {
+    super(sink);
+  }
+
+  /** @internal */
+  override [prepare](name: string) {
+    const target = super[prepare](name);
+    if (!target) return;
+    return { emit: (record: Event) => delivery.run(withoutTracing, () => target.emit(record)) };
   }
 }
 
@@ -127,14 +161,6 @@ function resourceValue(name: string, value: unknown) {
   return value;
 }
 
-function spanSummary(record: Event) {
-  return (
-    record.name === "span" &&
-    typeof record.body.span_name === "string" &&
-    typeof record.body.kind === "string"
-  );
-}
-
 function object(value: Value): value is Body {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -178,7 +204,8 @@ export class OpenTelemetrySink implements Sink {
   constructor(private readonly provider: LoggerProvider) {}
 
   /**
-   * Build resources from source fields and delegate delivery to the supplied processor.
+   * Build resources from source fields using `@opentelemetry/resources` and `@opentelemetry/sdk-logs`.
+   * Both flush and shutdown call processor.forceFlush(). The caller shuts down the processor.
    *
    * @example
    * ```ts
@@ -350,8 +377,8 @@ export class OpenTelemetrySink implements Sink {
     const log = logFields(body);
     for (const key of ["error", "err"]) {
       const error = body[key];
-      if (!error || typeof error !== "object" || Array.isArray(error)) continue;
-      const { name, message, stack, ...rest } = error as Record<string, Value>;
+      if (!object(error)) continue;
+      const { name, message, stack, ...rest } = error;
       if (typeof name !== "string" || typeof message !== "string" || typeof stack !== "string") continue;
       fields["exception.type"] = name;
       fields["exception.message"] = message;
@@ -393,9 +420,7 @@ export class OpenTelemetrySink implements Sink {
           delete local.code_location;
       }
     }
-    for (const [key, value] of Object.entries(body)) {
-      if (!Object.hasOwn(fields, "body." + key)) fields["body." + key] = value;
-    }
+    for (const [key, value] of Object.entries(body)) fields["body." + key] = value;
     for (const [key, value] of Object.entries(local)) fields["source." + key] = value;
     for (const [key, value] of Object.entries(context)) fields["context." + key] = value;
     const ms = Date.parse(record.time);

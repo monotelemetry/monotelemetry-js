@@ -50,7 +50,7 @@ test("Snowflake binds typed event batches and leaves the caller's session open",
   const body = { mentions: 2, nested: { ids: ["U2", "U5", null], enabled: true, ratio: 0.125 } };
   const emitter = createEmitter({
     source,
-    sink: new SnowflakeSink(connection, { table }),
+    sink: await SnowflakeSink.create(connection, { table, autoCreateTable: true }),
   });
   scope(context).run(() => {
     emitter.event("comment.posted", body);
@@ -58,6 +58,10 @@ test("Snowflake binds typed event batches and leaves the caller's session open",
     emitter.event("mention.queued", { recipient_id: "U5" });
   });
   await emitter.shutdown();
+  const create = queries.shift();
+  assert.match(create.sqlText, /^CREATE TABLE IF NOT EXISTS IDENTIFIER\(\?\)/);
+  assert.match(create.sqlText, /One row per MonoTelemetry event/);
+  assert.equal(create.bindings[1].value, table);
   assert.equal(queries.length, 1);
   for (const { sqlText, bindings } of queries) {
     assert.equal(

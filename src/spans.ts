@@ -1,35 +1,60 @@
 import type { SpanContext } from "@opentelemetry/api";
-import type { Flush } from "./adapters.js";
 import { context } from "./context.js";
 import type { Emitter } from "./emitter.js";
 import type { Body, Event } from "./index.js";
-import { current, delivery } from "./runtime.js";
-import { suppressed, traceContext, withoutTracing, withSpanIds } from "./trace.js";
+import { current, delivery, reporting } from "./runtime.js";
+import { traceContext, tracingSuppressed, withoutTracing, withSpanIds } from "./trace.js";
 
 /** @inline */
 type Attributes = Record<string, unknown>;
 
-/** @inline */
+/** OpenTelemetry span fields read by the span processor at span end. */
 export interface RecordedSpan {
+  /** Operation name. */
   name: string;
+  /** OpenTelemetry span kind. */
   kind: number;
+  /** Start time as seconds and nanoseconds. */
   startTime: readonly [number, number];
+  /** End time as seconds and nanoseconds. */
   endTime: readonly [number, number];
+  /**
+   * Read the span’s own trace and span IDs.
+   *
+   * @example
+   * ```ts
+   * import type { RecordedSpan } from "@monotelemetry/node/opentelemetry";
+   * function traceId(span: RecordedSpan) {
+   *   return span.spanContext().traceId;
+   * }
+   * ```
+   */
   spanContext(): SpanContext;
+  /** Parent identity when provided by the tracer. */
   parentSpanContext?: SpanContext;
+  /** Parent ID from tracers that supply only the ID. */
   parentSpanId?: string;
+  /** Instrumentation that created the span. */
   instrumentationScope: { name: string; version?: string; schemaUrl?: string; attributes?: Attributes };
+  /** Resource associated with the tracer provider. */
   resource?: { attributes: Attributes; schemaUrl?: string | undefined };
+  /** Attributes recorded on the span. */
   attributes: Attributes;
+  /** Status code and optional message. */
   status: { code: number; message?: string };
+  /** Number of omitted attributes. */
   droppedAttributesCount?: number;
+  /** Number of omitted events. */
   droppedEventsCount?: number;
+  /** Number of omitted links. */
   droppedLinksCount?: number;
+  /** Links to other spans. */
   links: readonly {
     context: SpanContext;
     attributes?: Attributes;
     droppedAttributesCount?: number;
   }[];
+  /** Events attached to the span. */
   events: readonly {
     name: string;
     time: readonly [number, number];
@@ -102,7 +127,7 @@ export interface SpanProcessor {
    */
   onEnd(span: RecordedSpan): void;
   /**
-   * Drain pending writes for captured spans.
+   * Capture is synchronous. Flush pending writes on the emitter separately.
    *
    * @example
    * ```ts
@@ -116,7 +141,7 @@ export interface SpanProcessor {
    */
   forceFlush(): Promise<void>;
   /**
-   * Flush the processor when the provider stops. Close application emitters separately.
+   * Stop capturing spans. Close application emitters separately.
    *
    * @example
    * ```ts
@@ -149,32 +174,13 @@ export interface SpanProcessor {
  */
 export function spanProcessor(app?: Emitter): SpanProcessor {
   const bound = app?.run(current);
-  if (bound) {
-    const guard = (bound.delivery ??= { run: withoutTracing, users: 0 });
-    guard.users++;
-  }
   let closed = false;
-  const pending = new Set<Flush>();
-  let flushing: Promise<void> | undefined;
-
-  function flush(): Promise<void> {
-    if (flushing) return pending.size ? flushing.then(flush, flush) : flushing;
-    if (!pending.size) (bound ?? current())?.track(pending);
-    const batch = [...pending];
-    pending.clear();
-    flushing = Promise.all(batch.map((write) => write())).then(() => {
-      flushing = undefined;
-    });
-    return flushing;
-  }
-
   return {
     onStart() {},
     onEnd(span: RecordedSpan) {
-      if (closed || suppressed()) return;
+      if (closed || reporting.getStore() || tracingSuppressed()) return;
       const emitter = bound ?? current();
       if (!emitter) return;
-      emitter.track(pending);
       const capture = (event: Event) => delivery.run(withoutTracing, () => emitter.capture(event));
       const scope = span.instrumentationScope;
       const identity = traceContext(span.spanContext());
@@ -238,13 +244,12 @@ export function spanProcessor(app?: Emitter): SpanProcessor {
         });
       }
     },
-    forceFlush: flush,
+    forceFlush() {
+      return Promise.resolve();
+    },
     shutdown() {
-      if (!closed) {
-        closed = true;
-        if (bound?.delivery && --bound.delivery.users === 0) delete bound.delivery;
-      }
-      return flush();
+      closed = true;
+      return Promise.resolve();
     },
   };
 }

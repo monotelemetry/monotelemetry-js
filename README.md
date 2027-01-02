@@ -67,7 +67,7 @@ For an [in-process queue](https://monotelemetry.io/docs/sdk/nodejs#in-process-qu
 
 Pass a sink to `mtel.init` once at startup. `TerminalSink` writes a summary to standard error. Use `new mtel.JSONSink()` for [JSON Lines](https://monotelemetry.io/docs/sdk/nodejs#json-lines) on standard output.
 
-To store events, [install the driver and create the table](https://monotelemetry.io/docs/sdk/nodejs#database-sinks).
+To store events, choose a [database sink](https://monotelemetry.io/docs/sdk/nodejs#database-sinks). To create a missing table at startup, pass `{ autoCreateTable: true }` to the sink’s async `create` method.
 
 Call `await mtel.shutdown()` after active tasks finish and before closing database clients. Use `await mtel.flush()` when more events will follow. Delivery failures go to standard error.
 

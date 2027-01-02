@@ -29,24 +29,49 @@ test("plain events and forwarding load no OpenTelemetry modules", async () => {
   assert.equal(require.cache[require.resolve("@opentelemetry/core")], undefined);
 });
 
-test("receive captures local IDs and emitter before the request callback runs", async () => {
+test("receive saves headers and fills missing IDs on each run", async () => {
   const rows = [];
-  const app = mtel.createEmitter({ source: {}, sink: { emit: (event) => rows.push(event) } });
-  const incoming = app.run(() =>
-    mtel.scope({ user: "local" }).run(() => wire.receive({ baggage: "user=remote,file=F42" })),
-  );
-  wire.receive({ traceparent: parent, baggage: "user=other" }).run(() => {
-    incoming.run(() => {
-      mtel.event("file.checked");
-      assert.equal(wire.inject().has("traceparent"), false);
-    });
-    assert.equal(mtel.context().user, "other");
-    assert.equal(wire.inject().get("traceparent"), parent);
+  const original = mtel.createEmitter({
+    source: { service: "original" },
+    sink: { emit: (e) => rows.push(e) },
   });
-  await app.shutdown();
+  const app = mtel.createEmitter({ source: { service: "worker" }, sink: { emit: (e) => rows.push(e) } });
+  const headers = { baggage: "user=remote;tag,file=F42;public" };
+  const incoming = original.scope({ user: "original" }).run(() => wire.receive(headers));
+  const passthrough = wire.receive(headers, { traceContext: false });
+  headers.baggage = "user=changed";
+  const saved = await app.run(() =>
+    wire.receive({ traceparent: parent, baggage: "user=local;private" }).run(async () => {
+      await incoming.run(async () => {
+        await Promise.resolve();
+        mtel.event("file.checked");
+        assert.equal(wire.inject().get("baggage"), "file=F42;public, user=local;private");
+        assert.equal(wire.inject().has("traceparent"), false);
+      });
+      assert.deepEqual(mtel.context(), { user: "local" });
+      assert.equal(wire.inject().get("traceparent"), parent);
+      assert.equal(
+        passthrough.run(() => wire.inject().get("traceparent")),
+        parent,
+      );
+      return incoming.run(mtel.snapshot);
+    }),
+  );
+  mtel
+    .scope({ user: "" })
+    .run(() => incoming.run(() => assert.equal(wire.inject().get("baggage"), "file=F42;public, user=")));
+  assert.equal(
+    incoming.run(() => wire.inject().get("baggage")),
+    "file=F42;public, user=remote;tag",
+  );
+  original.run(() => saved.run(() => mtel.event("file.saved")));
+  await Promise.all([app.shutdown(), original.shutdown()]);
   assert.deepEqual(
-    rows.map((row) => row.context),
-    [{ user: "local", file: "F42" }],
+    rows.map((row) => [row.source.service, row.context]),
+    [
+      ["worker", { user: "local", file: "F42" }],
+      ["worker", { user: "local", file: "F42" }],
+    ],
   );
 });
 
@@ -136,8 +161,19 @@ test("invalid headers don't become parents, and explicit IDs win", () => {
   });
 });
 
-test("future trace versions and valid vendor state pass through unchanged", () => {
-  const traceparent = "01-" + parent.slice(3) + "-extension";
+test("an unsupported version clears the inherited trace", () => {
+  const future = "01" + parent.slice(2);
+  wire.receive({ traceparent: parent, tracestate: "a=outer" }).run(() => {
+    for (const traceparent of [future, future + "-extension", "ff" + parent.slice(2)]) {
+      wire.receive({ traceparent, tracestate: "a=inner" }).run(() => {
+        assert.deepEqual(Object.fromEntries(wire.inject()), {});
+      });
+    }
+  });
+});
+
+test("valid vendor state passes through unchanged", () => {
+  const traceparent = parent;
   const relay = (tracestate) =>
     wire.receive({ traceparent, tracestate }).run(() => Object.fromEntries(wire.inject()));
   const tracestate = "a=one, ,1@vendor=two";
@@ -357,4 +393,25 @@ test("each protocol can be switched off independently", () => {
     .receive(source, { traceContext: false })
     .run(() => assert.equal(wire.inject().has("traceparent"), false));
   wire.receive(source, { baggage: false }).run(() => assert.equal(wire.inject().has("baggage"), false));
+});
+
+test("invalid members leave room for the local value on repeated injection", () => {
+  mtel.scope({ id: "local" }).run(() => {
+    for (const invalid of ["id", "id=%ZZ", "id=bad;=unknown"]) {
+      const once = wire.inject({ baggage: invalid });
+      assert.equal(once.get("baggage"), invalid + ", id=local");
+      assert.equal(wire.inject(once).get("baggage"), once.get("baggage"));
+    }
+  });
+});
+
+test("the incoming trace leaves unlinked span summaries alone", async () => {
+  const rows = [];
+  const app = mtel.createEmitter({ sink: new TraceIdSink({ emit: (r) => rows.push(r.context) }) });
+  wire.receive({ traceparent: parent }).run(() => {
+    app.event("span", { span_name: "read", kind: "internal" });
+    app.event("span");
+  });
+  await app.shutdown();
+  assert.deepEqual(rows, [{}, { trace_id: parent.slice(3, 35) }]);
 });

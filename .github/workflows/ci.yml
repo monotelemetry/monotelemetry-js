@@ -81,9 +81,4 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build
       - run: docker pull clickhouse/clickhouse-server:25.8
-      - name: Apply the BigQuery schema
-        run: |
-          jq -Rs '{query: ., useLegacySql: false, defaultDataset: {projectId: "mtel-local", datasetId: "telemetry"}}' schemas/bigquery/schema.sql |
-            curl --retry 5 --retry-connrefused --fail-with-body --silent --show-error --json @- "$MTEL_BIGQUERY_EMULATOR/bigquery/v2/projects/mtel-local/queries" |
-            jq -e '.jobComplete and (.errors == null)'
       - run: node --test test/{bigquery,clickhouse,postgres}.test.mjs

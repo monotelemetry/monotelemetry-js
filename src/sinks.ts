@@ -1,6 +1,6 @@
 import { types } from "node:util";
 import { warn } from "./diagnostics.js";
-import type { Body, Event, Source } from "./index.js";
+import type { Body, Event } from "./index.js";
 import { immediateEncoders, runtime } from "./runtime.js";
 
 /**
@@ -131,8 +131,44 @@ export class TerminalSink implements Sink {
   }
 }
 
-export function snapshot<T extends Event | Source>(value: T): T {
-  return JSON.parse(JSON.stringify(value));
+function recoverFields(fields: Body, error: unknown, sink: string): Body {
+  if (typeof fields.toJSON === "function") throw error;
+  return Object.fromEntries(
+    Object.keys(fields).flatMap((key) => {
+      try {
+        const encoded = JSON.stringify({ [key]: fields[key] });
+        return Object.entries(JSON.parse(encoded) as Body);
+      } catch (cause) {
+        warn(`${sink} field JSON encoding failed, using null`, cause);
+        return [[key, null]];
+      }
+    }),
+  );
+}
+
+export function snapshotSource(source: Body): Body {
+  try {
+    return JSON.parse(JSON.stringify(source));
+  } catch (error) {
+    return recoverFields(source, error, "Emitter");
+  }
+}
+
+export function encode(record: Event, sink: string): string {
+  try {
+    return JSON.stringify(record);
+  } catch (error) {
+    if ("toJSON" in record && typeof record.toJSON === "function") throw error;
+    return JSON.stringify({
+      ...record,
+      body: recoverFields(record.body, error, sink),
+      source: recoverFields(record.source, error, sink),
+    });
+  }
+}
+
+export function snapshot(record: Event): Event {
+  return JSON.parse(encode(record, "Emitter"));
 }
 
 export function checkSink(sink: Sink): void {
@@ -176,7 +212,7 @@ abstract class Router implements Sink {
   }
 }
 
-export abstract class Wrapper extends Router {
+export abstract class Wrapper extends Router implements Sink {
   readonly #sink: Sink;
 
   /**
@@ -207,9 +243,12 @@ export abstract class Wrapper extends Router {
    * @example
    * ```ts
    * import * as mtel from "@monotelemetry/node";
+   * import { SpanContextSink, SuppressTracingSink } from "@monotelemetry/node/opentelemetry";
    * import { TraceIdSink } from "@monotelemetry/node/tracecontext";
-   * const sink = new TraceIdSink(new mtel.TerminalSink());
-   * console.log(sink.enabled("file.uploaded"));
+   * const output = new mtel.TerminalSink();
+   * for (const sink of [new TraceIdSink(output), new SpanContextSink(output), new SuppressTracingSink(output)]) {
+   *   console.log(sink.enabled("file.uploaded"));
+   * }
    * ```
    */
   enabled(name: string): boolean {
@@ -218,7 +257,7 @@ export abstract class Wrapper extends Router {
 }
 
 /** Send a separate record copy to each selected destination and isolate delivery failures. */
-export class MultiSink extends Router {
+export class MultiSink extends Router implements Sink {
   readonly #sinks: readonly Sink[];
 
   /**
@@ -293,8 +332,12 @@ export class MultiSink extends Router {
   }
 }
 
-/** Transform a record before the wrapped destination checks its name. */
-export class MapSink extends Wrapper {
+/**
+ * Transform an event for one destination before it checks the name. Nested JSON
+ * values are isolated from the caller, other destinations and later events.
+ * TypeScript treats the input as readonly. Return a new event with the changed fields.
+ */
+export class MapSink extends Wrapper implements Sink {
   /**
    * Apply a transformation once per event and share the destination's lifecycle.
    *
@@ -343,7 +386,7 @@ type Filter =
   { by: "name"; accepts: (name: string) => boolean } | { by: "event"; accepts: (event: Event) => boolean };
 
 /** Select records for a destination by name or by their complete contents. */
-export class FilterSink extends Wrapper {
+export class FilterSink extends Wrapper implements Sink {
   /**
    * Filter on the name before the emitter builds the record.
    *

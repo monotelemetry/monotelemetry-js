@@ -74,7 +74,7 @@ export function serverInterceptor(protocols: Protocols = {}): ServerInterceptor 
               tracestate: metadata.get("tracestate").join(","),
             },
             protocols,
-          );
+          ).run(snapshot);
           incoming.run(() => listener.onReceiveMetadata(metadata));
         },
         onReceiveMessage(message) {

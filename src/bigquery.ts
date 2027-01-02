@@ -1,14 +1,54 @@
 /**
- * Send event batches to an existing BigQuery table with `@google-cloud/bigquery`.
+ * Send event batches to a BigQuery table with `@google-cloud/bigquery`.
  * @packageDocumentation
  */
 
+import type { Sink } from "./index.js";
 import type { Table } from "@google-cloud/bigquery";
-import { BatchSink, type QueueOptions } from "./batch.js";
+import { BatchSink, setupTable, type TableOptions, type QueueOptions } from "./batch.js";
 import { warn } from "./diagnostics.js";
 
-/** Batch event records for an existing BigQuery table. */
-export class BigQuerySink extends BatchSink {
+/** Batch event records for a BigQuery table. */
+export class BigQuerySink extends BatchSink implements Sink {
+  /**
+   * Set autoCreateTable to create a missing table before the sink is returned.
+   * Existing tables keep their definitions. By default, the first write can fail
+   * if the table is missing. Setup errors reject the promise.
+   *
+   * @example
+   * ```ts
+   * import type { Table } from "@google-cloud/bigquery";
+   * import { BigQuerySink } from "@monotelemetry/node/bigquery";
+   * async function recordUpload(table: Table) {
+   *   const sink = await BigQuerySink.create(table, { autoCreateTable: true });
+   *   await sink.shutdown();
+   * }
+   * ```
+   */
+  static async create(table: Table, options: TableOptions = {}): Promise<BigQuerySink> {
+    const { autoCreateTable = false, ...settings } = options;
+    const sink = new BigQuerySink(table, settings);
+    await setupTable(autoCreateTable, async () => {
+      try {
+        await table.create({
+          description: "One row per MonoTelemetry event",
+          schema: {
+            fields: [
+              { name: "time", type: "TIMESTAMP", mode: "REQUIRED" },
+              { name: "name", type: "STRING", mode: "REQUIRED" },
+              ...["body", "source", "context"].map((name) => ({ name, type: "JSON", mode: "REQUIRED" })),
+            ],
+          },
+          timePartitioning: { type: "DAY", field: "time" },
+          clustering: { fields: ["name"] },
+        });
+      } catch (error) {
+        if ((error as { code?: number })?.code !== 409) throw error;
+      }
+    });
+    return sink;
+  }
+
   /**
    * Use a caller-owned BigQuery table. Drain the emitter before closing the client.
    *

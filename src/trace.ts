@@ -1,6 +1,6 @@
 import type { Context, ContextManager, SpanContext } from "@opentelemetry/api";
 import type { Fields } from "./context.js";
-import { reporting } from "./runtime.js";
+import type { Event } from "./index.js";
 
 interface TraceHooks {
   isTracingSuppressed(context: Context): boolean;
@@ -57,11 +57,6 @@ function tracing() {
   return { context, hooks };
 }
 
-export function suppressed(): boolean {
-  if (reporting.getStore()) return true;
-  return tracingSuppressed();
-}
-
 export function tracingSuppressed() {
   const active = tracing();
   return !!active?.hooks.isTracingSuppressed(active.context.active());
@@ -82,6 +77,14 @@ export function traceContext(span?: SpanContext) {
   const flags = span.traceFlags;
   if (!Number.isInteger(flags) || flags < 0 || flags > 255) return;
   return span;
+}
+
+export function spanSummary(record: Event) {
+  return (
+    record.name === "span" &&
+    typeof record.body.span_name === "string" &&
+    typeof record.body.kind === "string"
+  );
 }
 
 export function withSpanIds(fields: Fields, span: SpanContext): Fields {

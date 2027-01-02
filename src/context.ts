@@ -1,4 +1,4 @@
-import { forwarded, type Remote, runtime } from "./runtime.js";
+import { forwarded, runtime } from "./runtime.js";
 
 /** Read-only string fields shared across related work. */
 export type Fields<T extends object | undefined = Readonly<Record<string, string>>> = T &
@@ -91,16 +91,9 @@ export function scope<T extends object | undefined>(fields: Fields<T>): Scope {
  * ```
  */
 export function snapshot(): Scope {
-  return capture(context(), forwarded.getStore(), metadata());
-}
-
-export function capture(
-  fields: Fields,
-  state: Remote | undefined,
-  metadata?: ReadonlyMap<string, string>,
-): Scope {
+  const values = active.getStore();
+  const state = forwarded.getStore();
   const emitter = runtime.local.getStore();
-  const values = { fields, metadata };
   return {
     run<T>(work: () => T): T {
       return runtime.local.run(emitter, () => forwarded.run(state, () => active.run(values, work)));

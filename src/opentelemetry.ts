@@ -47,7 +47,8 @@ export class SpanContextSink extends Wrapper {
 }
 
 /** Suppress OpenTelemetry tracing of database writes without adding span IDs.
- * Requires `@opentelemetry/core` and an active context manager. Other outputs are unaffected.
+ * Without `@opentelemetry/core` or an active context manager, writes proceed without suppression.
+ * The emitter manages the wrapped sink. Setup queries run before wrapping and can still be traced.
  */
 export class SuppressTracingSink extends Wrapper {
   /**
@@ -376,8 +377,8 @@ export class OpenTelemetrySink implements Sink {
     const log = logFields(body);
     for (const key of ["error", "err"]) {
       const error = body[key];
-      if (!error || typeof error !== "object" || Array.isArray(error)) continue;
-      const { name, message, stack, ...rest } = error as Record<string, Value>;
+      if (!object(error)) continue;
+      const { name, message, stack, ...rest } = error;
       if (typeof name !== "string" || typeof message !== "string" || typeof stack !== "string") continue;
       fields["exception.type"] = name;
       fields["exception.message"] = message;
@@ -419,9 +420,7 @@ export class OpenTelemetrySink implements Sink {
           delete local.code_location;
       }
     }
-    for (const [key, value] of Object.entries(body)) {
-      if (!Object.hasOwn(fields, "body." + key)) fields["body." + key] = value;
-    }
+    for (const [key, value] of Object.entries(body)) fields["body." + key] = value;
     for (const [key, value] of Object.entries(local)) fields["source." + key] = value;
     for (const [key, value] of Object.entries(context)) fields["context." + key] = value;
     const ms = Date.parse(record.time);

@@ -22,7 +22,7 @@ export interface Emitter {
 }
 
 interface Runtime {
-  active: AsyncLocalStorage<Bindings>;
+  active: AsyncLocalStorage<Bindings | undefined>;
   forwarded?: AsyncLocalStorage<Remote | undefined>;
   reporting: AsyncLocalStorage<true>;
   local: AsyncLocalStorage<Emitter | undefined>;
@@ -37,7 +37,7 @@ const key = Symbol.for("@monotelemetry/node.runtime.v1");
 const host = globalThis as typeof globalThis & { [key]?: Runtime };
 
 export const runtime: Runtime = (host[key] ??= {
-  active: new AsyncLocalStorage<Bindings>(),
+  active: new AsyncLocalStorage<Bindings | undefined>(),
   reporting: new AsyncLocalStorage<true>(),
   local: new AsyncLocalStorage<Emitter | undefined>(),
   children: new WeakMap<object, readonly Sink[]>(),

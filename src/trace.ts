@@ -1,7 +1,6 @@
 import type { Context, ContextManager, SpanContext } from "@opentelemetry/api";
 import type { Fields } from "./context.js";
 import type { Event } from "./index.js";
-import { reporting } from "./runtime.js";
 
 interface TraceHooks {
   isTracingSuppressed(context: Context): boolean;
@@ -56,11 +55,6 @@ function tracing() {
     hooks = peers.core();
   }
   return { context, hooks };
-}
-
-export function suppressed(): boolean {
-  if (reporting.getStore()) return true;
-  return tracingSuppressed();
 }
 
 export function tracingSuppressed() {

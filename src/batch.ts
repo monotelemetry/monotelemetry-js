@@ -60,6 +60,10 @@ export async function schemaSQL(database: string, target: string) {
   return sql.replaceAll("events", target);
 }
 
+export function eventFields({ time, name, body, source, context }: Event): Event {
+  return { time, name, body, source, context };
+}
+
 export function jsonArray(rows: string[]): string {
   return `[${rows.join(",")}]`;
 }
@@ -116,16 +120,7 @@ export class BatchSink implements Sink {
     }
     let row, bytes;
     try {
-      row = encode(
-        {
-          time: record.time,
-          name: record.name,
-          body: record.body,
-          source: record.source,
-          context: record.context,
-        },
-        this.constructor.name,
-      );
+      row = encode(eventFields(record), this.constructor.name);
       bytes = Buffer.byteLength(row) + 1;
       if (bytes > this.#limits.maxBufferedBytes) {
         warn(`${this.constructor.name} dropped an oversized event (byte limit)`);

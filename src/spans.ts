@@ -2,8 +2,8 @@ import type { SpanContext } from "@opentelemetry/api";
 import { context } from "./context.js";
 import type { Emitter } from "./emitter.js";
 import type { Body, Event } from "./index.js";
-import { current, delivery } from "./runtime.js";
-import { suppressed, traceContext, withoutTracing, withSpanIds } from "./trace.js";
+import { current, delivery, reporting } from "./runtime.js";
+import { traceContext, tracingSuppressed, withoutTracing, withSpanIds } from "./trace.js";
 
 /** @inline */
 type Attributes = Record<string, unknown>;
@@ -178,7 +178,7 @@ export function spanProcessor(app?: Emitter): SpanProcessor {
   return {
     onStart() {},
     onEnd(span: RecordedSpan) {
-      if (closed || suppressed()) return;
+      if (closed || reporting.getStore() || tracingSuppressed()) return;
       const emitter = bound ?? current();
       if (!emitter) return;
       const capture = (event: Event) => delivery.run(withoutTracing, () => emitter.capture(event));

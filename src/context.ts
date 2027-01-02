@@ -91,10 +91,9 @@ export function scope<T extends object | undefined>(fields: Fields<T>): Scope {
  * ```
  */
 export function snapshot(): Scope {
-  const fields = context();
+  const values = active.getStore();
   const state = forwarded.getStore();
   const emitter = runtime.local.getStore();
-  const values = { fields, metadata: metadata() };
   return {
     run<T>(work: () => T): T {
       return runtime.local.run(emitter, () => forwarded.run(state, () => active.run(values, work)));

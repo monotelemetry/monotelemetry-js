@@ -116,7 +116,7 @@ function baggage(previous: string | null): string | undefined {
   const outgoing = previous ? [previous] : [];
   let count = members.length;
   for (const key of Object.keys(values).sort()) {
-    if (!token.test(key) || names.has(key) || !Object.hasOwn(values, key)) continue;
+    if (!token.test(key) || names.has(key)) continue;
     const value = values[key]!;
     if (count >= 64 || key.length + value.length + 1 > 8192 - bytes) return previous ?? undefined;
     const member = key + "=" + encodeURIComponent(toUSVString(value)) + (annotations?.get(key) ?? "");

@@ -7,6 +7,7 @@ import { readFile } from "node:fs/promises";
 import type { ScopeDBError, AppendStream, AppendStreamBuilder, Client, Table } from "scopedb";
 import {
   batchSize,
+  eventFields,
   intervalMs,
   queueLimits,
   tableName,
@@ -153,16 +154,7 @@ export class ScopeDBSink implements Sink {
         warn("ScopeDB dropped an event because its queue is full (row limit)");
         return;
       }
-      const row = encode(
-        {
-          time: record.time,
-          name: record.name,
-          body: record.body,
-          source: record.source,
-          context: record.context,
-        },
-        "ScopeDB",
-      );
+      const row = encode(eventFields(record), "ScopeDB");
       if (other?.pendingRows) {
         const bytes = Buffer.byteLength(row) + 1;
         if (other.pendingBytes + (pending?.pendingBytes ?? 0) + bytes > this.#limits.maxBufferedBytes) {

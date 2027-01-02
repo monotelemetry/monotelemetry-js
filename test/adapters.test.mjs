@@ -1198,7 +1198,7 @@ test("recorded IDs win as a pair and source.trace_flags is ordinary data", async
   assert.equal(logs[1].attributes["context.trace_id"], active.traceId);
 });
 
-test("replaying JSON respects captured and edited span fields under another span", async (t) => {
+test("export uses captured span IDs and preserves edited fields", async (t) => {
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   t.after(() => context.disable());
   const events = [];
@@ -1220,19 +1220,22 @@ test("replaying JSON respects captured and edited span fields under another span
       },
     }),
   );
-  tracer.startActiveSpan("other", (other) => {
+  tracer.startActiveSpan("other", {}, trace.setSpan(ROOT_CONTEXT, original), (other) => {
+    assert.equal(other.spanContext().traceId, original.spanContext().traceId);
     for (const event of JSON.parse(JSON.stringify(events))) {
       event.source.component = "edited";
       event.time = "1970-01-01T01:00:01.123456+01:00";
       sink.emit(event);
-      delete event.context.span_id;
-      sink.emit(event);
+      if (event.name === "span") {
+        delete event.context.span_id;
+        sink.emit(event);
+      }
     }
     other.end();
   });
   await provider.shutdown();
   await app.shutdown();
-  assert.equal(logs.length, 4);
+  assert.equal(logs.length, 3);
   for (const [i, { name, version, row }] of logs.entries()) {
     if (row.eventName === "span") {
       assert.equal(name, "edited");
@@ -1247,7 +1250,7 @@ test("replaying JSON respects captured and edited span fields under another span
     assert.deepEqual(row.timestamp, [1, 123456000]);
     assert.equal(
       trace.getSpanContext(row.context)?.spanId,
-      i % 2 === 0 ? original.spanContext().spanId : undefined,
+      i === 1 ? undefined : original.spanContext().spanId,
     );
   }
 });

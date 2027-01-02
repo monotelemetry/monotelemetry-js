@@ -696,3 +696,43 @@ test("log diagnostics ignore split records and never print malformed input", asy
   assert.equal(stderr().match(/invalid JSON log record/g)?.length, 1);
   assert.doesNotMatch(stderr(), /private record/);
 });
+
+test("one unencodable field cannot discard other fields or sink branches", async (t) => {
+  const lines = [],
+    records = [];
+  t.mock.method(process.stderr, "write", (line) => {
+    lines.push(line);
+    return true;
+  });
+  const sink = new mtel.MultiSink(
+    new TraceIdSink(new mtel.TerminalSink({ color: false })),
+    mtel.FilterSink.byEvent(
+      {
+        emit(r) {
+          records.push(r.body);
+        },
+      },
+      () => true,
+    ),
+  );
+  const cycle = {};
+  cycle.loop = cycle;
+  const app = mtel.createEmitter({ source: {}, sink });
+  app.event("attempt", {
+    ok: 123,
+    cycle,
+    large: 3n,
+    get unreadable() {
+      throw new Error("private");
+    },
+    token: { toJSON: (key) => (key === "token" ? "masked" : "private") },
+  });
+  app.event("after", { ok: 456 });
+  await app.shutdown();
+  assert.deepEqual(records, [
+    { ok: 123, cycle: null, large: null, unreadable: null, token: "masked" },
+    { ok: 456 },
+  ]);
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /ok=123 cycle=null large=null/);
+});

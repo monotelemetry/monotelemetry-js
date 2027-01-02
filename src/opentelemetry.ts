@@ -10,7 +10,7 @@ import { levelNames } from "./adapters.js";
 import type { Body, Event, Sink, Source, Value } from "./index.js";
 import { delivery } from "./runtime.js";
 import { prepare, Wrapper } from "./sinks.js";
-import { traceContext, tracingSuppressed, withoutTracing, withSpanIds } from "./trace.js";
+import { spanSummary, traceContext, tracingSuppressed, withoutTracing, withSpanIds } from "./trace.js";
 
 export { type SpanProcessor, spanProcessor } from "./spans.js";
 
@@ -125,14 +125,6 @@ function resourceValue(name: string, value: unknown) {
   if (typeof value !== "string" || !value.trim()) return;
   if (name === "service.name" && /^unknown_service(?::|$)/.test(value)) return;
   return value;
-}
-
-function spanSummary(record: Event) {
-  return (
-    record.name === "span" &&
-    typeof record.body.span_name === "string" &&
-    typeof record.body.kind === "string"
-  );
 }
 
 function object(value: Value): value is Body {

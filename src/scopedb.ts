@@ -15,7 +15,7 @@ import {
   type DatabaseSinkOptions,
 } from "./batch.js";
 import { warn } from "./diagnostics.js";
-import { currentDelivery, deliver } from "./runtime.js";
+import { deliver, delivery } from "./runtime.js";
 import type { Event, Sink } from "./index.js";
 
 /** Batch event records for a ScopeDB table. */
@@ -139,7 +139,7 @@ export class ScopeDBSink implements Sink {
       return;
     }
     try {
-      const run = currentDelivery();
+      const run = delivery.getStore();
       const guarded = !!run;
       const row = {
         time: record.time,

@@ -43,7 +43,7 @@ test("database delivery preserves incoming IDs without loading OpenTelemetry", a
   assert.equal(require.cache[core], undefined);
 });
 
-test("span processors suppress only their emitter's writes while attached", async (t) => {
+test("only captured spans suppress database tracing when using a span processor", async (t) => {
   const { context } = await import("@opentelemetry/api");
   const { isTracingSuppressed } = await import("@opentelemetry/core");
   const { AsyncLocalStorageContextManager } = await import("@opentelemetry/context-async-hooks");
@@ -87,9 +87,9 @@ test("span processors suppress only their emitter's writes while attached", asyn
   assert.deepEqual(writes, [
     ["before.capture", false],
     ["unused.sink", false],
-    ["during.capture", true],
+    ["during.capture", false],
     ["independent", false],
-    ["still.attached", true],
+    ["still.attached", false],
     ["detached", false],
     ["ordinary", false],
     ["span", true],

@@ -1,5 +1,6 @@
 import type { Context, ContextManager, SpanContext } from "@opentelemetry/api";
 import type { Fields } from "./context.js";
+import type { Event } from "./index.js";
 import { reporting } from "./runtime.js";
 
 interface TraceHooks {
@@ -82,6 +83,14 @@ export function traceContext(span?: SpanContext) {
   const flags = span.traceFlags;
   if (!Number.isInteger(flags) || flags < 0 || flags > 255) return;
   return span;
+}
+
+export function spanSummary(record: Event) {
+  return (
+    record.name === "span" &&
+    typeof record.body.span_name === "string" &&
+    typeof record.body.kind === "string"
+  );
 }
 
 export function withSpanIds(fields: Fields, span: SpanContext): Fields {

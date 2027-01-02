@@ -1,6 +1,6 @@
 import { types } from "node:util";
 import { warn } from "./diagnostics.js";
-import type { Body, Event, Source } from "./index.js";
+import type { Body, Event } from "./index.js";
 import { immediateEncoders, runtime } from "./runtime.js";
 
 /**
@@ -131,8 +131,32 @@ export class TerminalSink implements Sink {
   }
 }
 
-export function snapshot<T extends Event | Source>(value: T): T {
-  return JSON.parse(JSON.stringify(value));
+export function snapshot(record: Event): Event {
+  try {
+    return JSON.parse(JSON.stringify(record));
+  } catch (error) {
+    if ("toJSON" in record && typeof record.toJSON === "function") throw error;
+    const copy = (fields: Body) => {
+      if (typeof fields.toJSON === "function") throw error;
+      return Object.fromEntries(
+        Object.keys(fields).flatMap((key) => {
+          try {
+            const encoded = JSON.stringify({ [key]: fields[key] });
+            return Object.entries(JSON.parse(encoded) as Body);
+          } catch (cause) {
+            warn("could not encode an event field", cause);
+            return [[key, null]];
+          }
+        }),
+      );
+    };
+    return {
+      ...record,
+      body: copy(record.body),
+      source: copy(record.source),
+      context: JSON.parse(JSON.stringify(record.context)),
+    };
+  }
 }
 
 export function checkSink(sink: Sink): void {

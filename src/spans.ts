@@ -149,10 +149,6 @@ export interface SpanProcessor {
  */
 export function spanProcessor(app?: Emitter): SpanProcessor {
   const bound = app?.run(current);
-  if (bound) {
-    const guard = (bound.delivery ??= { run: withoutTracing, users: 0 });
-    guard.users++;
-  }
   let closed = false;
   const pending = new Set<Flush>();
   let flushing: Promise<void> | undefined;
@@ -240,10 +236,7 @@ export function spanProcessor(app?: Emitter): SpanProcessor {
     },
     forceFlush: flush,
     shutdown() {
-      if (!closed) {
-        closed = true;
-        if (bound?.delivery && --bound.delivery.users === 0) delete bound.delivery;
-      }
+      closed = true;
       return flush();
     },
   };

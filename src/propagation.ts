@@ -79,6 +79,17 @@ function remoteFrom(headers: Carrier): Remote | undefined {
   return { parent, state: raw && validState(raw) ? raw : undefined };
 }
 
+function member(item: string) {
+  const [pair = "", ...parts] = item.split(";");
+  const index = pair.indexOf("=");
+  if (index < 1) return;
+  const key = pair.slice(0, index).replace(/^[ \t]+|[ \t]+$/g, "");
+  const value = pair.slice(index + 1).replace(/^[ \t]+|[ \t]+$/g, "");
+  if (!token.test(key) || invalidValue.test(value)) return;
+  const suffix = properties(parts);
+  if (suffix !== undefined) return { key, value, suffix };
+}
+
 function decode(headers: Carrier, annotations: Map<string, string>): Fields {
   const raw = header(headers, "baggage");
   if (!raw || Buffer.byteLength(raw) > 8192) return {};
@@ -87,15 +98,9 @@ function decode(headers: Carrier, annotations: Map<string, string>): Fields {
   const items = raw.split(",", 65);
   if (items.length > 64) return {};
   for (const item of items) {
-    const [pair = "", ...parts] = item.split(";");
-    const index = pair.indexOf("=");
-    if (index < 1) continue;
-    const key = pair.slice(0, index).replace(/^[ \t]+|[ \t]+$/g, "");
-    if (!token.test(key) || Object.hasOwn(local, key)) continue;
-    const value = pair.slice(index + 1).replace(/^[ \t]+|[ \t]+$/g, "");
-    if (invalidValue.test(value)) continue;
-    const suffix = properties(parts);
-    if (suffix === undefined) continue;
+    const parsed = member(item);
+    if (!parsed || Object.hasOwn(local, parsed.key)) continue;
+    const { key, value, suffix } = parsed;
     entries.set(key, decodeValue(value));
     if (suffix) annotations.set(key, suffix);
     else annotations.delete(key);
@@ -107,7 +112,8 @@ function baggage(previous: string | null): string | undefined {
   let bytes = Buffer.byteLength(previous ?? "");
   if (previous && bytes >= 8192) return previous;
   const members = previous ? previous.split(",") : [];
-  const names = new Set(members.map((item) => item.split("=", 1)[0]!.trim()));
+  if (members.length >= 64) return previous ?? undefined;
+  const names = new Set(members.map((item) => member(item)?.key));
   const values = context();
   const annotations = metadata();
   const outgoing = previous ? [previous] : [];

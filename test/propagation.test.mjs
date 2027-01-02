@@ -358,3 +358,24 @@ test("each protocol can be switched off independently", () => {
     .run(() => assert.equal(wire.inject().has("traceparent"), false));
   wire.receive(source, { baggage: false }).run(() => assert.equal(wire.inject().has("baggage"), false));
 });
+
+test("invalid members leave room for the local value on repeated injection", () => {
+  mtel.scope({ id: "local" }).run(() => {
+    for (const invalid of ["id", "id=%ZZ", "id=bad;=unknown"]) {
+      const once = wire.inject({ baggage: invalid });
+      assert.equal(once.get("baggage"), invalid + ", id=local");
+      assert.equal(wire.inject(once).get("baggage"), once.get("baggage"));
+    }
+  });
+});
+
+test("the incoming trace leaves unlinked span summaries alone", async () => {
+  const rows = [];
+  const app = mtel.createEmitter({ sink: new TraceIdSink({ emit: (r) => rows.push(r.context) }) });
+  wire.receive({ traceparent: parent }).run(() => {
+    app.event("span", { span_name: "read", kind: "internal" });
+    app.event("span");
+  });
+  await app.shutdown();
+  assert.deepEqual(rows, [{}, { trace_id: parent.slice(3, 35) }]);
+});

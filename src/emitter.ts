@@ -40,18 +40,24 @@ function origin(source: Source, emit: Emit): Source {
 }
 
 function eventBody(body: EventBody): Body {
-  const fields = { ...body };
-  for (const key of Object.keys(fields)) {
-    const value = fields[key];
-    if (types.isNativeError(value)) fields[key] = caughtValue(value);
+  const fields: Record<string, Value> = Object.create(null);
+  for (const key of Object.keys(body)) {
+    try {
+      const value = body[key];
+      fields[key] = types.isNativeError(value) ? caughtValue(value) : value;
+    } catch (error) {
+      if (key === "toJSON") throw error;
+      warn("could not read an event field", error);
+      fields[key] = null;
+    }
   }
-  return fields as Body;
+  return fields;
 }
 
 function emitter<T extends object>(options: Options<T>): Output {
   const { sink } = options;
   checkSink(sink);
-  const source = Object.freeze(snapshot((options.source ?? {}) as Source));
+  const source = Object.freeze(JSON.parse(JSON.stringify(options.source ?? {}))) as Source;
   const outputs = attach(sink);
   const processors = new Set<Set<Flush>>();
   const pendingWrites = new Set<Promise<void>>();
@@ -75,14 +81,14 @@ function emitter<T extends object>(options: Options<T>): Output {
       warn("dropped an event because the emitter is closed");
       return;
     }
-    return reporting.run({}, () => select(sink, name));
+    return reporting.run(true, () => select(sink, name));
   }
 
   async function drain(action: "flush" | "shutdown") {
     for (const pending of processors) pending.delete(flush);
     processors.clear();
     if (pendingWrites.size) await Promise.all(pendingWrites);
-    await reporting.run({}, () => finish(outputs, action));
+    await reporting.run(true, () => finish(outputs, action));
   }
 
   function flush() {
@@ -94,7 +100,7 @@ function emitter<T extends object>(options: Options<T>): Output {
       const target = destination(name);
       if (!target || closing) return;
       const fields = context();
-      reporting.run(this.delivery ?? {}, () =>
+      reporting.run(true, () =>
         write(target, {
           time: new Date().toISOString(),
           name,
@@ -115,7 +121,7 @@ function emitter<T extends object>(options: Options<T>): Output {
       try {
         const target = destination(name);
         if (!target || closing) return;
-        reporting.run(this.delivery ?? {}, () =>
+        reporting.run(true, () =>
           write(target, { time, name, body, source: { ...captured, ...source }, context }),
         );
       } catch (error) {

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { warn } from "./diagnostics.js";
-import { currentDelivery, deliver, type Delivery, immediateEncoders } from "./runtime.js";
+import { deliver, delivery, type Delivery, immediateEncoders } from "./runtime.js";
 import type { Event, Sink } from "./index.js";
 
 /** @inline */
@@ -45,7 +45,7 @@ export function tableName(table: string, maxParts: number): string {
 
 export async function setupTable(enabled: boolean, create: () => Promise<void>) {
   if (typeof enabled !== "boolean") throw new TypeError("autoCreateTable must be a boolean");
-  if (enabled) await deliver(create, currentDelivery());
+  if (enabled) await deliver(create, delivery.getStore());
 }
 
 export async function schemaSQL(database: string, target: string) {
@@ -134,7 +134,7 @@ export class BatchSink implements Sink {
       warn(`${this.constructor.name} dropped an event because its queue is full (byte limit)`);
       return;
     }
-    const run = currentDelivery();
+    const run = delivery.getStore();
     if (this.#batch.length && this.#delivery !== run) this.#dispatch();
     this.#delivery = run;
     this.#batch.push(row);

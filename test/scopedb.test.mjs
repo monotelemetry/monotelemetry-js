@@ -187,17 +187,15 @@ test("shared ScopeDB writes isolate tracing without doubling queue capacity", as
     },
   });
   const sink = new ScopeDBSink(client, { maxQueueSize: 2, maxBufferedBytes: 2048 });
-  const app = mtel.createEmitter({ source: {}, sink });
+  const app = mtel.createEmitter({ source: {}, sink: new otel.SpanContextSink(sink) });
   const other = mtel.createEmitter({ source: {}, sink });
-  const processor = otel.spanProcessor(app);
   const body = { text: "x".repeat(1200) };
   app.event("attached", body);
   other.event("over.bytes", body);
   other.event("independent");
   app.event("over.limit");
   await app.flush();
-  await processor.shutdown();
-  app.event("detached");
+  other.event("detached");
   await app.shutdown();
   await other.shutdown();
   assert.match(stderr(), /byte limit/);

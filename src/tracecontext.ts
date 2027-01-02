@@ -6,9 +6,10 @@
 import type { Event } from "./index.js";
 import { forwarded } from "./runtime.js";
 import { prepare, Wrapper } from "./sinks.js";
+import { spanSummary } from "./trace.js";
 
 /**
- * Copy the forwarded W3C trace ID when both trace_id and span_id are absent from the event context.
+ * Copy the forwarded W3C trace ID to ordinary events missing both trace_id and span_id.
  *
  * @example
  * ```ts
@@ -32,7 +33,9 @@ export class TraceIdSink extends Wrapper {
 
   #enrich(record: Event) {
     const { context } = record;
-    if (Object.hasOwn(context, "trace_id") || Object.hasOwn(context, "span_id")) return record;
+    if (Object.hasOwn(context, "trace_id") || Object.hasOwn(context, "span_id") || spanSummary(record)) {
+      return record;
+    }
     const id = forwarded.getStore()?.parent.slice(3, 35);
     return id ? { ...record, context: { ...context, trace_id: id } } : record;
   }

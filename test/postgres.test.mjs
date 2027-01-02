@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { captureDiagnostics } from "./diagnostics.mjs";
-import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { Client } from "pg";
 import * as mtel from "@monotelemetry/node";
@@ -30,12 +29,7 @@ test("PostgreSQL round trip and write diagnostics", { skip: !connectionString },
   const client = new Client({ connectionString });
   await client.connect();
   t.after(() => client.end());
-  const schema = await readFile(
-    new URL(import.meta.resolve("@monotelemetry/node/postgres/schema.sql")),
-    "utf8",
-  );
-  await client.query(schema.replace("CREATE TABLE", "CREATE TEMP TABLE"));
-  const sink = new PostgresSink(client, { table: "pg_temp.events" });
+  const sink = await PostgresSink.create(client, { table: "pg_temp.events", autoCreateTable: true });
   const emitter = mtel.createEmitter({ source: { service: "comments" }, sink });
   mtel.scope({ user_id: "U7" }).run(() => emitter.event("comment.posted", { count: 3 }));
   await emitter.flush();
@@ -56,6 +50,13 @@ test("PostgreSQL round trip and write diagnostics", { skip: !connectionString },
     { name: "index.finished", body: { text: "\\u0000" } },
     { name: "index.started", body: {} },
   ]);
+  await client.query("COMMENT ON TABLE pg_temp.events IS 'ours'");
+  const second = await PostgresSink.create(client, { table: "pg_temp.events", autoCreateTable: true });
+  await second.shutdown();
+  const metadata =
+    await client.query(`SELECT obj_description('pg_temp.events'::regclass, 'pg_class') AS comment,
+      count(*)::int AS indexes FROM pg_index WHERE indrelid = 'pg_temp.events'::regclass`);
+  assert.deepEqual(metadata.rows, [{ comment: "ours", indexes: 2 }]);
   await client.query("DROP TABLE pg_temp.events");
   emitter.event("missing");
   await emitter.flush();

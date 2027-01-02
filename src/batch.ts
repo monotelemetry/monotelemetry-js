@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { warn } from "./diagnostics.js";
 import { currentDelivery, deliver, type Delivery, immediateEncoders } from "./runtime.js";
 import type { Event, Sink } from "./index.js";
@@ -10,7 +11,17 @@ export interface QueueOptions {
   maxBufferedBytes?: number;
 }
 
-export function queueLimits({ maxQueueSize = 8192, maxBufferedBytes = 16 * 1024 * 1024 }: QueueOptions) {
+/** @inline */
+export interface TableOptions {
+  /** Create a missing table before returning the sink. Defaults to false. */
+  autoCreateTable?: boolean;
+}
+
+export function queueLimits(options: QueueOptions) {
+  if ("autoCreateTable" in options && options.autoCreateTable) {
+    throw new TypeError("Use the async create() factory with autoCreateTable");
+  }
+  const { maxQueueSize = 8192, maxBufferedBytes = 16 * 1024 * 1024 } = options;
   if (!Number.isSafeInteger(maxQueueSize) || maxQueueSize <= 0)
     throw new RangeError("maxQueueSize must be a positive integer");
   if (!Number.isSafeInteger(maxBufferedBytes) || maxBufferedBytes <= 0)
@@ -20,7 +31,7 @@ export function queueLimits({ maxQueueSize = 8192, maxBufferedBytes = 16 * 1024 
 
 /** @inline */
 export interface DatabaseSinkOptions extends QueueOptions {
-  /** Existing destination table. Defaults to events. */
+  /** Destination table. Defaults to events. */
   table?: string;
 }
 
@@ -30,6 +41,16 @@ export function tableName(table: string, maxParts: number): string {
     throw new TypeError("Invalid table name");
   }
   return table;
+}
+
+export async function setupTable(enabled: boolean, create: () => Promise<void>) {
+  if (typeof enabled !== "boolean") throw new TypeError("autoCreateTable must be a boolean");
+  if (enabled) await deliver(create, currentDelivery());
+}
+
+export async function schemaSQL(database: string, target: string) {
+  const sql = await readFile(`${__dirname}/../schemas/${database}/schema.sql`, "utf8");
+  return sql.replaceAll("events", target);
 }
 
 export function jsonArray(rows: string[]): string {

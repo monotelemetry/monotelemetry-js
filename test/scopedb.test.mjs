@@ -208,3 +208,79 @@ test("shared ScopeDB writes isolate tracing without doubling queue capacity", as
     ["independent", false],
   ]);
 });
+
+test("ScopeDB auto creation checks the catalog version and preserves a concurrent create", async (t) => {
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    requests.push([req.method, req.url]);
+    res.setHeader("Content-Type", "application/json");
+    if (requests.length === 1) {
+      res.writeHead(404).end(JSON.stringify({ error: { code: "not_found", message: "absent" } }));
+      return;
+    }
+    if (req.method === "GET") {
+      res.setHeader("ETag", '"13"');
+      res.end(JSON.stringify({ name: "custom", comment: "ours" }));
+      return;
+    }
+    const definition = JSON.parse((await buffer(req)).toString());
+    assert.equal(definition.name, "custom");
+    assert.equal(definition.comment, "One row per MonoTelemetry event");
+    assert.deepEqual(definition.columns[2].indexes, [{ type: "search" }]);
+    if (req.url.endsWith("?dry_run=true")) {
+      res.setHeader("ETag", '"12"');
+      res.end(JSON.stringify({ before: null, after: definition, destructive: false }));
+      return;
+    }
+    assert.equal(req.headers["if-match"], '"12"');
+    res.writeHead(412).end(JSON.stringify({ error: { code: "precondition_failed", message: "changed" } }));
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const client = new Client("http://127.0.0.1:" + server.address().port);
+  const sink = await ScopeDBSink.create(client, { table: "db.logs.custom", autoCreateTable: true });
+  await sink.shutdown();
+  const path = "/v1/catalog/databases/db/schemas/logs/tables/custom";
+  assert.deepEqual(requests, [
+    ["GET", path],
+    ["PUT", path + "?dry_run=true"],
+    ["PUT", path],
+    ["GET", path],
+  ]);
+});
+
+test("ScopeDB only repeats confirmed catalog precondition failures", async (t) => {
+  const calls = [];
+  const server = createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.method === "GET") {
+      calls.push("get");
+      res.writeHead(404).end(JSON.stringify({ error: { code: "not_found", message: "missing" } }));
+    } else if (req.url.endsWith("?dry_run=true")) {
+      calls.push("preview");
+      res.setHeader("ETag", '"12"');
+      res.end(
+        JSON.stringify({
+          before: null,
+          after: { name: req.url.split("?")[0].split("/").at(-1) },
+          destructive: false,
+        }),
+      );
+    } else {
+      calls.push("apply");
+      const error = req.url.endsWith("/unknown")
+        ? { code: "precondition_failed" }
+        : { code: "proxy_error", message: "proxy" };
+      res.writeHead(412).end(JSON.stringify({ error }));
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const client = new Client("http://127.0.0.1:" + server.address().port);
+  for (const table of ["unknown", "other"]) {
+    await assert.rejects(ScopeDBSink.create(client, { table, autoCreateTable: true }), { httpStatus: 412 });
+    assert.deepEqual(calls.splice(0), ["get", "preview", "apply"]);
+  }
+});

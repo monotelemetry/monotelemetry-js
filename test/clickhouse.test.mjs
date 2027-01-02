@@ -3,7 +3,6 @@ import { captureDiagnostics } from "./diagnostics.mjs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
 import { test } from "node:test";
@@ -142,8 +141,7 @@ test("ClickHouse stores nanoseconds and nested values in the deployment schema",
   await sink.flush();
   assert.match(stderr(), /ClickHouseSink batch write failed/);
   assert.doesNotMatch(stderr(), /local-test-key|private address|private detail/);
-  const schema = new URL(import.meta.resolve("@monotelemetry/node/clickhouse/schema.sql"));
-  await client.command({ query: await readFile(schema, "utf8") });
+  await (await ClickHouseSink.create(client, { autoCreateTable: true })).shutdown();
   sink.emit(posted);
   await sink.flush();
   sink.emit(queued);

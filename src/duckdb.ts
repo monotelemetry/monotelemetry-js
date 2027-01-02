@@ -3,12 +3,72 @@
  * @packageDocumentation
  */
 
+import { setTimeout as delay } from "node:timers/promises";
 import type { DuckDBConnection } from "@duckdb/node-api";
-import { BatchSink, jsonArray, tableName, type DatabaseSinkOptions } from "./batch.js";
+import {
+  BatchSink,
+  jsonArray,
+  tableName,
+  setupTable,
+  type TableOptions,
+  schemaSQL,
+  type DatabaseSinkOptions,
+} from "./batch.js";
 import { warn } from "./diagnostics.js";
 
-/** Batch event records for an existing DuckDB table. */
+/** Batch event records for a DuckDB table. */
 export class DuckDBSink extends BatchSink {
+  readonly #target: string;
+
+  /**
+   * Optionally create a missing table. Setup failures reject the promise.
+   *
+   * @example
+   * ```ts
+   * import type { DuckDBConnection } from "@duckdb/node-api";
+   * import { DuckDBSink } from "@monotelemetry/node/duckdb";
+   * async function recordUpload(connection: DuckDBConnection) {
+   *   const sink = await DuckDBSink.create(connection, { autoCreateTable: true });
+   *   await sink.shutdown();
+   * }
+   * ```
+   */
+  static async create(
+    connection: DuckDBConnection,
+    { autoCreateTable = false, ...options }: DatabaseSinkOptions & TableOptions = {},
+  ): Promise<DuckDBSink> {
+    const sink = new DuckDBSink(connection, options);
+    await setupTable(autoCreateTable, async () => {
+      const target = sink.#target;
+      const exists = async () => {
+        try {
+          (await connection.run(`SELECT * FROM ${target} LIMIT 0`)).closeSync();
+          return true;
+        } catch (error) {
+          if (!(error instanceof Error) || !error.message.startsWith("Catalog Error:")) throw error;
+          return false;
+        }
+      };
+      if (await exists()) return;
+      const ddl = await schemaSQL("duckdb", target);
+      (await connection.run("BEGIN TRANSACTION")).closeSync();
+      try {
+        (await connection.run(ddl)).closeSync();
+      } catch (error) {
+        (await connection.run("ROLLBACK")).closeSync();
+        if (!(error instanceof Error) || !/already exists|Catalog write-write conflict/.test(error.message))
+          throw error;
+        for (const wait of [0, 5, 10, 20, 40, 80, 160]) {
+          if (wait) await delay(wait);
+          if (await exists()) return;
+        }
+        throw error;
+      }
+      (await connection.run("COMMIT")).closeSync();
+    });
+    return sink;
+  }
+
   /**
    * Use a caller-owned DuckDB connection. Drain the emitter before closing the client.
    *
@@ -48,5 +108,6 @@ export class DuckDBSink extends BatchSink {
         warn("DuckDBSink batch write failed (table does not exist)", undefined, rows.length);
       }
     }, options);
+    this.#target = target;
   }
 }

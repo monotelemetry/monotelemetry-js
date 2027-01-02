@@ -47,14 +47,23 @@ test("BigQuery preserves microseconds from high-resolution span timestamps", asy
 const endpoint = process.env.MTEL_BIGQUERY_EMULATOR;
 test("BigQuery emulator stores all event fields", { skip: !endpoint }, async () => {
   const client = new BigQuery({ projectId: "mtel-local", apiEndpoint: endpoint });
-  const sink = new BigQuerySink(client.dataset("telemetry").table("events"));
+  const name = "events_" + crypto.randomUUID().replaceAll("-", "");
+  const table = client.dataset("telemetry").table(name);
+  const open = () => BigQuerySink.create(table, { autoCreateTable: true });
+  await (await open()).shutdown();
+  const [metadata] = await table.getMetadata();
+  assert.equal(metadata.description, "One row per MonoTelemetry event");
+  await table.setMetadata({ description: "custom" });
+  const sink = await open();
+  const [existing] = await table.getMetadata();
+  assert.equal(existing.description, "custom");
   const app = mtel.createEmitter({ source: { service: "node" }, sink });
   const id = crypto.randomUUID();
   mtel.scope({ request_id: id }).run(() => app.event("comment.posted", { data: ["中文", true, 42] }));
   await app.shutdown();
   const [rows] = await client.query(`
     SELECT time, name, JSON_VALUE(source, '$.service') AS service, JSON_VALUE(body, '$.data[0]') AS item
-    FROM telemetry.events WHERE JSON_VALUE(context, '$.request_id') = '${id}'`);
+    FROM telemetry.${name} WHERE JSON_VALUE(context, '$.request_id') = '${id}'`);
   assert.equal(rows.length, 1);
   assert.ok(rows[0].time.value);
   assert.equal(rows[0].name, "comment.posted");

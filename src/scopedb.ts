@@ -1,20 +1,86 @@
 /**
- * Append events to an existing ScopeDB table through the scopedb client.
+ * Append events to a ScopeDB table through the scopedb client.
  * @packageDocumentation
  */
 
-import type { AppendStream, AppendStreamBuilder, Client } from "scopedb";
-import { batchSize, intervalMs, queueLimits, tableName, type DatabaseSinkOptions } from "./batch.js";
+import { readFile } from "node:fs/promises";
+import type { ScopeDBError, AppendStream, AppendStreamBuilder, Client, Table } from "scopedb";
+import {
+  batchSize,
+  intervalMs,
+  queueLimits,
+  tableName,
+  setupTable,
+  type TableOptions,
+  type DatabaseSinkOptions,
+} from "./batch.js";
 import { warn } from "./diagnostics.js";
 import { currentDelivery, deliver } from "./runtime.js";
 import type { Event, Sink } from "./index.js";
 
-/** Batch event records for an existing ScopeDB table. */
+/** Batch event records for a ScopeDB table. */
 export class ScopeDBSink implements Sink {
+  readonly #name: string;
+  readonly #table: Table;
   readonly #builder: AppendStreamBuilder<"continue">;
   readonly #limits;
   readonly #streams = new Map<boolean, AppendStream<"continue">>();
   #shutdown?: Promise<void>;
+
+  /**
+   * Optionally create a missing table. Setup failures reject the promise.
+   *
+   * @example
+   * ```ts
+   * import type { Client } from "scopedb";
+   * import { ScopeDBSink } from "@monotelemetry/node/scopedb";
+   * async function recordUpload(client: Client) {
+   *   const sink = await ScopeDBSink.create(client, { autoCreateTable: true });
+   *   await sink.shutdown();
+   * }
+   * ```
+   */
+  static async create(
+    client: Client,
+    { autoCreateTable = false, ...options }: DatabaseSinkOptions & TableOptions = {},
+  ): Promise<ScopeDBSink> {
+    const sink = new ScopeDBSink(client, options);
+    await setupTable(autoCreateTable, async () => {
+      const name = sink.#name;
+      const catalog = sink.#table.catalog();
+      const path = `${__dirname}/../schemas/scopedb/catalog.json`;
+      const definition = { ...JSON.parse(await readFile(path, "utf8")), name };
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await catalog.get();
+          return;
+        } catch (error) {
+          const failure = error as ScopeDBError;
+          if (failure?.httpStatus !== 404 || failure.code !== "not_found") throw error;
+        }
+        if (attempt === 3) throw new Error("ScopeDB catalog changed during table creation");
+        const plan = await catalog.apply(definition, { dryRun: true });
+        if (plan.before !== null) return;
+        if (plan.destructive !== false || plan.after?.name !== name || !plan.version) {
+          throw new Error("Unexpected ScopeDB table creation plan");
+        }
+        try {
+          await catalog.apply(definition, { expectedVersion: plan.version });
+          return;
+        } catch (error) {
+          const failure = error as ScopeDBError;
+          if (
+            failure?.httpStatus !== 412 ||
+            failure.code !== "precondition_failed" ||
+            failure.catalogOutcome !== "rejected"
+          ) {
+            throw error;
+          }
+        }
+      }
+    });
+    return sink;
+  }
 
   /**
    * Use a caller-owned ScopeDB client. Drain the emitter before closing the client.
@@ -36,8 +102,9 @@ export class ScopeDBSink implements Sink {
     const { table = "events" } = options;
     this.#limits = queueLimits(options);
     const [name, schema, database] = tableName(table, 3).split(".").reverse();
-    this.#builder = client
-      .table(name!, { database, schema })
+    this.#name = name!;
+    this.#table = client.table(this.#name, { database, schema });
+    this.#builder = this.#table
       .appendStream({ failurePolicy: "continue" })
       .maxBatchRows(batchSize)
       .flushIntervalMs(intervalMs)

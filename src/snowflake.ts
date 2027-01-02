@@ -4,15 +4,59 @@
  */
 
 import type { Connection } from "snowflake-sdk";
-import { BatchSink, jsonArray, tableName, type DatabaseSinkOptions } from "./batch.js";
+import {
+  BatchSink,
+  jsonArray,
+  tableName,
+  setupTable,
+  type TableOptions,
+  schemaSQL,
+  type DatabaseSinkOptions,
+} from "./batch.js";
 
 const sqlText = `INSERT INTO IDENTIFIER(?) (time, name, body, source, context)
 SELECT TO_TIMESTAMP_NTZ(value:time::VARCHAR, 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"'),
        value:name::VARCHAR, value:body, value:source, value:context
 FROM TABLE(FLATTEN(INPUT => PARSE_JSON(?)))`;
 
-/** Batch event records for an existing Snowflake table. */
+/** Batch event records for a Snowflake table. */
 export class SnowflakeSink extends BatchSink {
+  readonly #target: string;
+
+  /**
+   * Optionally create a missing table. Setup failures reject the promise.
+   *
+   * @example
+   * ```ts
+   * import type { Connection } from "snowflake-sdk";
+   * import { SnowflakeSink } from "@monotelemetry/node/snowflake";
+   * async function recordUpload(connection: Connection) {
+   *   const sink = await SnowflakeSink.create(connection, { autoCreateTable: true });
+   *   await sink.shutdown();
+   * }
+   * ```
+   */
+  static async create(
+    connection: Connection,
+    { autoCreateTable = false, ...options }: DatabaseSinkOptions & TableOptions = {},
+  ): Promise<SnowflakeSink> {
+    const sink = new SnowflakeSink(connection, options);
+    await setupTable(autoCreateTable, async () => {
+      const ddl = await schemaSQL("snowflake", "IDENTIFIER(?)");
+      await new Promise<void>((resolve, reject) => {
+        connection.execute({
+          sqlText: ddl.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS "),
+          binds: [sink.#target],
+          complete(error) {
+            if (error) reject(error);
+            else resolve();
+          },
+        });
+      });
+    });
+    return sink;
+  }
+
   /**
    * Use a caller-owned Snowflake connection. Drain the emitter before closing the client.
    *
@@ -45,5 +89,6 @@ export class SnowflakeSink extends BatchSink {
         });
       });
     }, options);
+    this.#target = target;
   }
 }

@@ -5,7 +5,15 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 import type { Client, Pool } from "pg";
-import { BatchSink, jsonArray, tableName, type DatabaseSinkOptions } from "./batch.js";
+import {
+  BatchSink,
+  jsonArray,
+  tableName,
+  setupTable,
+  type TableOptions,
+  schemaSQL,
+  type DatabaseSinkOptions,
+} from "./batch.js";
 import { warn } from "./diagnostics.js";
 
 const failures = new Map([
@@ -16,8 +24,43 @@ const failures = new Map([
   ["42P01", "table does not exist"],
 ]);
 
-/** Batch event records for an existing PostgreSQL table. */
+/** Batch event records for a PostgreSQL table. */
 export class PostgresSink extends BatchSink {
+  readonly #target: string;
+
+  /**
+   * Optionally create a missing table. Setup failures reject the promise.
+   *
+   * @example
+   * ```ts
+   * import type { Pool } from "pg";
+   * import { PostgresSink } from "@monotelemetry/node/postgres";
+   * async function recordUpload(pool: Pool) {
+   *   const sink = await PostgresSink.create(pool, { autoCreateTable: true });
+   *   await sink.shutdown();
+   * }
+   * ```
+   */
+  static async create(
+    client: Client | Pool,
+    { autoCreateTable = false, ...options }: DatabaseSinkOptions & TableOptions = {},
+  ): Promise<PostgresSink> {
+    const sink = new PostgresSink(client, options);
+    await setupTable(autoCreateTable, async () => {
+      const target = sink.#target;
+      const exists = async () =>
+        (await client.query("SELECT to_regclass($1) IS NOT NULL AS present", [target])).rows[0].present;
+      if (await exists()) return;
+      try {
+        await client.query(await schemaSQL("postgres", target));
+      } catch (error) {
+        const code = (error as { code?: string })?.code;
+        if ((code !== "42P07" && code !== "23505") || !(await exists())) throw error;
+      }
+    });
+    return sink;
+  }
+
   /**
    * Use a caller-owned PostgreSQL pool. Drain the emitter before closing the client.
    *
@@ -71,5 +114,6 @@ export class PostgresSink extends BatchSink {
           ? "NUL in JSON string"
           : undefined,
     );
+    this.#target = target;
   }
 }

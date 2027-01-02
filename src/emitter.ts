@@ -255,6 +255,7 @@ export function createEmitter<T extends object>(options: Options<T>): Emitter {
 
 /**
  * Install the process default once and return its handle. The service becomes a source field.
+ * A second call throws, even after shutdown. Use `createEmitter` for independent outputs.
  *
  * @example
  * ```ts
@@ -267,6 +268,7 @@ export function createEmitter<T extends object>(options: Options<T>): Emitter {
 export function init(service: string, sink: Sink): Emitter;
 /**
  * Install the process default with explicit source fields and a sink.
+ * A second call throws, even after shutdown. Use `createEmitter` for independent outputs.
  *
  * @example
  * ```ts

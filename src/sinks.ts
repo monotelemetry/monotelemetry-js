@@ -243,11 +243,12 @@ export abstract class Wrapper extends Router implements Sink {
    * @example
    * ```ts
    * import * as mtel from "@monotelemetry/node";
-   * import { SpanContextSink } from "@monotelemetry/node/opentelemetry";
+   * import { SpanContextSink, SuppressTracingSink } from "@monotelemetry/node/opentelemetry";
    * import { TraceIdSink } from "@monotelemetry/node/tracecontext";
    * const output = new mtel.TerminalSink();
-   * const sink = new SpanContextSink(new TraceIdSink(output));
-   * console.log(sink.enabled("file.uploaded"));
+   * for (const sink of [new TraceIdSink(output), new SpanContextSink(output), new SuppressTracingSink(output)]) {
+   *   console.log(sink.enabled("file.uploaded"));
+   * }
    * ```
    */
   enabled(name: string): boolean {
@@ -331,7 +332,11 @@ export class MultiSink extends Router implements Sink {
   }
 }
 
-/** Transform a record before the wrapped destination checks its name. */
+/**
+ * Transform an event for one destination before it checks the name. Nested JSON
+ * values are isolated from the caller, other destinations and later events.
+ * TypeScript treats the input as readonly. Return a new event with the changed fields.
+ */
 export class MapSink extends Wrapper implements Sink {
   /**
    * Apply a transformation once per event and share the destination's lifecycle.

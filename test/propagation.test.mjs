@@ -161,8 +161,19 @@ test("invalid headers don't become parents, and explicit IDs win", () => {
   });
 });
 
-test("future trace versions and valid vendor state pass through unchanged", () => {
-  const traceparent = "01-" + parent.slice(3) + "-extension";
+test("an unsupported version clears the inherited trace", () => {
+  const future = "01" + parent.slice(2);
+  wire.receive({ traceparent: parent, tracestate: "a=outer" }).run(() => {
+    for (const traceparent of [future, future + "-extension", "ff" + parent.slice(2)]) {
+      wire.receive({ traceparent, tracestate: "a=inner" }).run(() => {
+        assert.deepEqual(Object.fromEntries(wire.inject()), {});
+      });
+    }
+  });
+});
+
+test("valid vendor state passes through unchanged", () => {
+  const traceparent = parent;
   const relay = (tracestate) =>
     wire.receive({ traceparent, tracestate }).run(() => Object.fromEntries(wire.inject()));
   const tracestate = "a=one, ,1@vendor=two";

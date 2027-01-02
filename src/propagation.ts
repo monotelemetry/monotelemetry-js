@@ -71,9 +71,7 @@ function validState(raw: string) {
 
 function remoteFrom(headers: Carrier): Remote | undefined {
   const parent = header(headers, "traceparent")?.replace(/^[ \t]+|[ \t]+$/g, "");
-  if (!parent || parent.length > 512 || /[\r\n,]/.test(parent)) return;
-  if (!/^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}(?:-[!-~]+)?$/.test(parent)) return;
-  if (parent.startsWith("ff") || (parent.startsWith("00") && parent.length !== 55)) return;
+  if (!parent || !/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/.test(parent)) return;
   if (parent.slice(3, 35) === "0".repeat(32) || parent.slice(36, 52) === "0".repeat(16)) return;
   const raw = header(headers, "tracestate");
   return { parent, state: raw && validState(raw) ? raw : undefined };
@@ -161,7 +159,7 @@ export function inject(initial?: Initial, protocols: Protocols = {}): Headers {
 
 /**
  * Read headers once. Each run keeps the active emitter and fills missing IDs from Baggage.
- * With Trace Context enabled, a missing or invalid traceparent clears the forwarded trace.
+ * With Trace Context enabled, only a valid version 00 traceparent carries trace state.
  *
  * @example
  * ```ts

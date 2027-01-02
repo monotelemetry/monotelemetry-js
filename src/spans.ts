@@ -9,27 +9,53 @@ import { suppressed, traceContext, withoutTracing, withSpanIds } from "./trace.j
 /** @inline */
 type Attributes = Record<string, unknown>;
 
-/** @inline */
+/** OpenTelemetry span fields read by the span processor at span end. */
 export interface RecordedSpan {
+  /** Operation name. */
   name: string;
+  /** OpenTelemetry span kind. */
   kind: number;
+  /** Start time as seconds and nanoseconds. */
   startTime: readonly [number, number];
+  /** End time as seconds and nanoseconds. */
   endTime: readonly [number, number];
+  /**
+   * Read the span’s own trace and span IDs.
+   *
+   * @example
+   * ```ts
+   * import type { RecordedSpan } from "@monotelemetry/node/opentelemetry";
+   * function traceId(span: RecordedSpan) {
+   *   return span.spanContext().traceId;
+   * }
+   * ```
+   */
   spanContext(): SpanContext;
+  /** Parent identity when provided by the tracer. */
   parentSpanContext?: SpanContext;
+  /** Parent ID from tracers that supply only the ID. */
   parentSpanId?: string;
+  /** Instrumentation that created the span. */
   instrumentationScope: { name: string; version?: string; schemaUrl?: string; attributes?: Attributes };
+  /** Resource associated with the tracer provider. */
   resource?: { attributes: Attributes; schemaUrl?: string | undefined };
+  /** Attributes recorded on the span. */
   attributes: Attributes;
+  /** Status code and optional message. */
   status: { code: number; message?: string };
+  /** Number of omitted attributes. */
   droppedAttributesCount?: number;
+  /** Number of omitted events. */
   droppedEventsCount?: number;
+  /** Number of omitted links. */
   droppedLinksCount?: number;
+  /** Links to other spans. */
   links: readonly {
     context: SpanContext;
     attributes?: Attributes;
     droppedAttributesCount?: number;
   }[];
+  /** Events attached to the span. */
   events: readonly {
     name: string;
     time: readonly [number, number];

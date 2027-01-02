@@ -3,14 +3,17 @@
  * @packageDocumentation
  */
 
+import type { Sink } from "./index.js";
 import type { Table } from "@google-cloud/bigquery";
 import { BatchSink, setupTable, type TableOptions, type QueueOptions } from "./batch.js";
 import { warn } from "./diagnostics.js";
 
 /** Batch event records for a BigQuery table. */
-export class BigQuerySink extends BatchSink {
+export class BigQuerySink extends BatchSink implements Sink {
   /**
-   * Optionally create a missing table. Setup failures reject the promise.
+   * Set autoCreateTable to create a missing table before the sink is returned.
+   * Existing tables keep their definitions. By default, the first write can fail
+   * if the table is missing. Setup errors reject the promise.
    *
    * @example
    * ```ts
@@ -22,11 +25,9 @@ export class BigQuerySink extends BatchSink {
    * }
    * ```
    */
-  static async create(
-    table: Table,
-    { autoCreateTable = false, ...options }: QueueOptions & TableOptions = {},
-  ): Promise<BigQuerySink> {
-    const sink = new BigQuerySink(table, options);
+  static async create(table: Table, options: TableOptions = {}): Promise<BigQuerySink> {
+    const { autoCreateTable = false, ...settings } = options;
+    const sink = new BigQuerySink(table, settings);
     await setupTable(autoCreateTable, async () => {
       try {
         await table.create({

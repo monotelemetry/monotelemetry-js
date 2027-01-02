@@ -11,7 +11,7 @@ import {
   queueLimits,
   tableName,
   setupTable,
-  type TableOptions,
+  type CreateOptions,
   type DatabaseSinkOptions,
 } from "./batch.js";
 import { warn } from "./diagnostics.js";
@@ -28,7 +28,9 @@ export class ScopeDBSink implements Sink {
   #shutdown?: Promise<void>;
 
   /**
-   * Optionally create a missing table. Setup failures reject the promise.
+   * Set autoCreateTable to create a missing table before the sink is returned.
+   * Existing tables keep their definitions. By default, the first write can fail
+   * if the table is missing. Setup errors reject the promise.
    *
    * @example
    * ```ts
@@ -40,11 +42,9 @@ export class ScopeDBSink implements Sink {
    * }
    * ```
    */
-  static async create(
-    client: Client,
-    { autoCreateTable = false, ...options }: DatabaseSinkOptions & TableOptions = {},
-  ): Promise<ScopeDBSink> {
-    const sink = new ScopeDBSink(client, options);
+  static async create(client: Client, options: CreateOptions = {}): Promise<ScopeDBSink> {
+    const { autoCreateTable = false, ...settings } = options;
+    const sink = new ScopeDBSink(client, settings);
     await setupTable(autoCreateTable, async () => {
       const name = sink.#name;
       const catalog = sink.#table.catalog();

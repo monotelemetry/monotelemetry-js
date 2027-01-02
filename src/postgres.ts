@@ -3,6 +3,7 @@
  * @packageDocumentation
  */
 
+import type { Sink } from "./index.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Client, Pool } from "pg";
 import {
@@ -10,7 +11,7 @@ import {
   jsonArray,
   tableName,
   setupTable,
-  type TableOptions,
+  type CreateOptions,
   schemaSQL,
   type DatabaseSinkOptions,
 } from "./batch.js";
@@ -25,11 +26,13 @@ const failures = new Map([
 ]);
 
 /** Batch event records for a PostgreSQL table. */
-export class PostgresSink extends BatchSink {
+export class PostgresSink extends BatchSink implements Sink {
   readonly #target: string;
 
   /**
-   * Optionally create a missing table. Setup failures reject the promise.
+   * Set autoCreateTable to create a missing table before the sink is returned.
+   * Existing tables keep their definitions. By default, the first write can fail
+   * if the table is missing. Setup errors reject the promise.
    *
    * @example
    * ```ts
@@ -41,11 +44,9 @@ export class PostgresSink extends BatchSink {
    * }
    * ```
    */
-  static async create(
-    client: Client | Pool,
-    { autoCreateTable = false, ...options }: DatabaseSinkOptions & TableOptions = {},
-  ): Promise<PostgresSink> {
-    const sink = new PostgresSink(client, options);
+  static async create(client: Client | Pool, options: CreateOptions = {}): Promise<PostgresSink> {
+    const { autoCreateTable = false, ...settings } = options;
+    const sink = new PostgresSink(client, settings);
     await setupTable(autoCreateTable, async () => {
       const target = sink.#target;
       const exists = async () =>
@@ -62,7 +63,7 @@ export class PostgresSink extends BatchSink {
   }
 
   /**
-   * Use a caller-owned PostgreSQL pool. Drain the emitter before closing the client.
+   * Use a caller-owned PostgreSQL client or pool. Drain the emitter before closing the client.
    *
    * @example
    * ```ts

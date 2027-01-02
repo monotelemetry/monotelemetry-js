@@ -200,7 +200,7 @@ abstract class Router implements Sink {
   }
 }
 
-export abstract class Wrapper extends Router {
+export abstract class Wrapper extends Router implements Sink {
   readonly #sink: Sink;
 
   /**
@@ -231,8 +231,10 @@ export abstract class Wrapper extends Router {
    * @example
    * ```ts
    * import * as mtel from "@monotelemetry/node";
+   * import { SpanContextSink } from "@monotelemetry/node/opentelemetry";
    * import { TraceIdSink } from "@monotelemetry/node/tracecontext";
-   * const sink = new TraceIdSink(new mtel.TerminalSink());
+   * const output = new mtel.TerminalSink();
+   * const sink = new SpanContextSink(new TraceIdSink(output));
    * console.log(sink.enabled("file.uploaded"));
    * ```
    */
@@ -242,7 +244,7 @@ export abstract class Wrapper extends Router {
 }
 
 /** Send a separate record copy to each selected destination and isolate delivery failures. */
-export class MultiSink extends Router {
+export class MultiSink extends Router implements Sink {
   readonly #sinks: readonly Sink[];
 
   /**
@@ -318,7 +320,7 @@ export class MultiSink extends Router {
 }
 
 /** Transform a record before the wrapped destination checks its name. */
-export class MapSink extends Wrapper {
+export class MapSink extends Wrapper implements Sink {
   /**
    * Apply a transformation once per event and share the destination's lifecycle.
    *
@@ -367,7 +369,7 @@ type Filter =
   { by: "name"; accepts: (name: string) => boolean } | { by: "event"; accepts: (event: Event) => boolean };
 
 /** Select records for a destination by name or by their complete contents. */
-export class FilterSink extends Wrapper {
+export class FilterSink extends Wrapper implements Sink {
   /**
    * Filter on the name before the emitter builds the record.
    *

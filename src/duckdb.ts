@@ -3,6 +3,7 @@
  * @packageDocumentation
  */
 
+import type { Sink } from "./index.js";
 import { setTimeout as delay } from "node:timers/promises";
 import type { DuckDBConnection } from "@duckdb/node-api";
 import {
@@ -10,18 +11,20 @@ import {
   jsonArray,
   tableName,
   setupTable,
-  type TableOptions,
+  type CreateOptions,
   schemaSQL,
   type DatabaseSinkOptions,
 } from "./batch.js";
 import { warn } from "./diagnostics.js";
 
-/** Batch event records for a DuckDB table. */
-export class DuckDBSink extends BatchSink {
+/** Batch event records for a DuckDB table. New files need storage_compatibility_version v1.5.0 or later for VARIANT columns. */
+export class DuckDBSink extends BatchSink implements Sink {
   readonly #target: string;
 
   /**
-   * Optionally create a missing table. Setup failures reject the promise.
+   * Set autoCreateTable to create a missing table before the sink is returned.
+   * Existing tables keep their definitions. By default, the first write can fail
+   * if the table is missing. Setup errors reject the promise.
    *
    * @example
    * ```ts
@@ -33,11 +36,9 @@ export class DuckDBSink extends BatchSink {
    * }
    * ```
    */
-  static async create(
-    connection: DuckDBConnection,
-    { autoCreateTable = false, ...options }: DatabaseSinkOptions & TableOptions = {},
-  ): Promise<DuckDBSink> {
-    const sink = new DuckDBSink(connection, options);
+  static async create(connection: DuckDBConnection, options: CreateOptions = {}): Promise<DuckDBSink> {
+    const { autoCreateTable = false, ...settings } = options;
+    const sink = new DuckDBSink(connection, settings);
     await setupTable(autoCreateTable, async () => {
       const target = sink.#target;
       const exists = async () => {

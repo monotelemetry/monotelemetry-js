@@ -74,7 +74,7 @@ test("OTel correlates spans from 1.9 instrumentation and skips database and coll
   const output = collectorSink(t, "http://127.0.0.1:" + collector.address().port);
   const app = mtel.createEmitter({
     source: { service: "comments" },
-    sink: new mtel.MultiSink(output.sink, new otel.SpanContextSink(sink)),
+    sink: new mtel.MultiSink(output.sink, new otel.SpanContextSink(new otel.SuppressTracingSink(sink))),
   });
   const ids = { traceId: "a".repeat(32), spanId: "b".repeat(16) };
   context.with(trace.setSpanContext(ROOT_CONTEXT, { ...ids, traceFlags: 1 }), () => {
@@ -187,7 +187,7 @@ test("shared ScopeDB writes isolate tracing without doubling queue capacity", as
     },
   });
   const sink = new ScopeDBSink(client, { maxQueueSize: 2, maxBufferedBytes: 2048 });
-  const app = mtel.createEmitter({ source: {}, sink: new otel.SpanContextSink(sink) });
+  const app = mtel.createEmitter({ source: {}, sink: new otel.SuppressTracingSink(sink) });
   const other = mtel.createEmitter({ source: {}, sink });
   const body = { text: "x".repeat(1200) };
   app.event("attached", body);

@@ -22,7 +22,7 @@ test("OTel 1.9 context correlates events and suppresses database requests", asyn
   });
   const app = mtel.createEmitter({
     source: { service: "comments" },
-    sink: new otel.SpanContextSink(new ScopeDBSink(client)),
+    sink: new otel.SpanContextSink(new otel.SuppressTracingSink(new ScopeDBSink(client))),
   });
   const ids = { traceId: "a".repeat(32), spanId: "b".repeat(16), traceFlags: 1 };
   context.with(trace.setSpanContext(ROOT_CONTEXT, ids), () => app.event("comment.posted"));

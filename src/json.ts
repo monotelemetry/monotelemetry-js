@@ -1,9 +1,10 @@
+import type { Sink } from "./index.js";
 import type { Writable } from "node:stream";
 import { BatchSink, type QueueOptions } from "./batch.js";
 import { warn } from "./diagnostics.js";
 
 /** Write one complete event per line as JSON to a Node.js writable stream. */
-export class JSONSink extends BatchSink {
+export class JSONSink extends BatchSink implements Sink {
   readonly #stream: Writable;
   readonly #onError = (error: Error) => warn("JSONSink batch write failed", error);
 

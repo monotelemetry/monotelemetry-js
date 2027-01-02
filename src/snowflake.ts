@@ -3,13 +3,14 @@
  * @packageDocumentation
  */
 
+import type { Sink } from "./index.js";
 import type { Connection } from "snowflake-sdk";
 import {
   BatchSink,
   jsonArray,
   tableName,
   setupTable,
-  type TableOptions,
+  type CreateOptions,
   schemaSQL,
   type DatabaseSinkOptions,
 } from "./batch.js";
@@ -20,11 +21,13 @@ SELECT TO_TIMESTAMP_NTZ(value:time::VARCHAR, 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"'),
 FROM TABLE(FLATTEN(INPUT => PARSE_JSON(?)))`;
 
 /** Batch event records for a Snowflake table. */
-export class SnowflakeSink extends BatchSink {
+export class SnowflakeSink extends BatchSink implements Sink {
   readonly #target: string;
 
   /**
-   * Optionally create a missing table. Setup failures reject the promise.
+   * Set autoCreateTable to create a missing table before the sink is returned.
+   * Existing tables keep their definitions. By default, the first write can fail
+   * if the table is missing. Setup errors reject the promise.
    *
    * @example
    * ```ts
@@ -36,11 +39,9 @@ export class SnowflakeSink extends BatchSink {
    * }
    * ```
    */
-  static async create(
-    connection: Connection,
-    { autoCreateTable = false, ...options }: DatabaseSinkOptions & TableOptions = {},
-  ): Promise<SnowflakeSink> {
-    const sink = new SnowflakeSink(connection, options);
+  static async create(connection: Connection, options: CreateOptions = {}): Promise<SnowflakeSink> {
+    const { autoCreateTable = false, ...settings } = options;
+    const sink = new SnowflakeSink(connection, settings);
     await setupTable(autoCreateTable, async () => {
       const ddl = await schemaSQL("snowflake", "IDENTIFIER(?)");
       await new Promise<void>((resolve, reject) => {

@@ -138,3 +138,66 @@ test("a custom sink error code does not imply database retries", async (t) => {
   assert.match(stderr(), /could not deliver an event to a sink/);
   assert.doesNotMatch(stderr(), /retries|SQLSTATE|private data/);
 });
+
+test("correlating a database write and suppressing its tracing are independent", async (t) => {
+  const { context, ROOT_CONTEXT, trace } = await import("@opentelemetry/api");
+  const { isTracingSuppressed } = await import("@opentelemetry/core");
+  const { AsyncLocalStorageContextManager } = await import("@opentelemetry/context-async-hooks");
+  const { SpanContextSink, SuppressTracingSink } = await import("@monotelemetry/node/opentelemetry");
+  assert.ok(context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable()));
+  t.after(() => context.disable());
+  const writes = [];
+  const database = new PostgresSink({
+    async query(_sql, [data]) {
+      const rows = JSON.parse(data);
+      for (const row of rows) writes.push([row.context, isTracingSuppressed(context.active())]);
+      return { rowCount: rows.length };
+    },
+  });
+  const app = mtel.createEmitter({
+    source: {},
+    sink: new mtel.MultiSink(
+      new SpanContextSink(database),
+      new SuppressTracingSink(database),
+      new SuppressTracingSink(new SpanContextSink(database)),
+      database,
+    ),
+  });
+  const ids = { traceId: "a".repeat(32), spanId: "b".repeat(16), traceFlags: 1 };
+  context.with(trace.setSpanContext(ROOT_CONTEXT, ids), () => app.event("file.uploaded"));
+  await app.shutdown();
+  const pair = { trace_id: ids.traceId, span_id: ids.spanId };
+  assert.deepEqual(writes, [
+    [pair, false],
+    [{}, true],
+    [pair, true],
+    [{}, false],
+  ]);
+});
+
+test("a slow write warns without resolving flush or shutdown", async (t) => {
+  const stderr = captureDiagnostics(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const database = new PostgresSink({
+    async query() {
+      started.resolve();
+      await gate.promise;
+      return { rowCount: 1 };
+    },
+  });
+  const app = mtel.createEmitter({ source: {}, sink: database });
+  app.event("file.uploaded");
+  const done = [];
+  const flush = app.flush().then(() => done.push("flush"));
+  const shutdown = app.shutdown().then(() => done.push("shutdown"));
+  await started.promise;
+  t.mock.timers.tick(30001);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(stderr(), /still waiting for pending writes/);
+  assert.deepEqual(done, []);
+  gate.resolve();
+  await Promise.all([flush, shutdown]);
+  assert.deepEqual(done.sort(), ["flush", "shutdown"]);
+});

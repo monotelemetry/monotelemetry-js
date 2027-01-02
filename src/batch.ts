@@ -5,14 +5,14 @@ import type { Event, Sink } from "./index.js";
 
 /** @inline */
 export interface QueueOptions {
-  /** Maximum queued events. Defaults to 8,192. */
+  /** Positive integer limit on queued events. Defaults to 8,192. */
   maxQueueSize?: number;
-  /** Maximum buffered bytes. Defaults to 16 MiB. */
+  /** Positive integer limit on buffered bytes. Defaults to 16 MiB. */
   maxBufferedBytes?: number;
 }
 
 /** @inline */
-export interface TableOptions {
+export interface TableOptions extends QueueOptions {
   /** Create a missing table before returning the sink. Defaults to false. */
   autoCreateTable?: boolean;
 }
@@ -31,6 +31,12 @@ export function queueLimits(options: QueueOptions) {
 
 /** @inline */
 export interface DatabaseSinkOptions extends QueueOptions {
+  /** Destination table. Defaults to events. */
+  table?: string;
+}
+
+/** @inline */
+export interface CreateOptions extends TableOptions {
   /** Destination table. Defaults to events. */
   table?: string;
 }
@@ -169,7 +175,7 @@ export class BatchSink implements Sink {
   }
 
   /**
-   * Wait for pending batches while keeping the sink open.
+   * Wait for pending batches while keeping the sink open. Warn after 30 seconds and keep waiting.
    *
    * @example
    * ```ts
@@ -182,24 +188,18 @@ export class BatchSink implements Sink {
   async flush(): Promise<void> {
     if (this.#shutdown) return this.#shutdown;
     if (this.#batch.length) this.#dispatch();
-    let timer: NodeJS.Timeout | undefined;
+    const timer = setTimeout(() => {
+      warn(`${this.constructor.name} still waiting for pending writes after 30 seconds`);
+    }, 30_000);
     try {
-      await Promise.race([
-        this.#writes,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(() => {
-            warn(`${this.constructor.name} timed out waiting for pending writes`);
-            resolve();
-          }, 30_000);
-        }),
-      ]);
+      await this.#writes;
     } finally {
       clearTimeout(timer);
     }
   }
 
   /**
-   * Stop accepting records and drain batches before closing the client.
+   * Stop accepting records and wait for pending batches. Close the caller-owned client afterwards.
    *
    * @example
    * ```ts

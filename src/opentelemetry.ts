@@ -12,12 +12,12 @@ import { delivery } from "./runtime.js";
 import { prepare, Wrapper } from "./sinks.js";
 import { spanSummary, traceContext, tracingSuppressed, withoutTracing, withSpanIds } from "./trace.js";
 
-export { type SpanProcessor, spanProcessor } from "./spans.js";
+export { type RecordedSpan, type SpanProcessor, spanProcessor } from "./spans.js";
 
 /** Fill missing context.trace_id and context.span_id unless either conflicts with the active span. */
 export class SpanContextSink extends Wrapper {
   /**
-   * Wrap a sink to copy the active span’s IDs at delivery.
+   * Copy the active span’s IDs without changing tracing of database writes.
    *
    * @example
    * ```ts
@@ -34,7 +34,7 @@ export class SpanContextSink extends Wrapper {
   override [prepare](name: string) {
     const target = super[prepare](name);
     if (!target) return;
-    return { emit: (record: Event) => delivery.run(withoutTracing, () => target.emit(this.#enrich(record))) };
+    return { emit: (record: Event) => target.emit(this.#enrich(record)) };
   }
 
   #enrich(record: Event) {
@@ -43,6 +43,39 @@ export class SpanContextSink extends Wrapper {
     if (!span) return record;
     const context = withSpanIds(record.context, span);
     return context === record.context ? record : { ...record, context };
+  }
+}
+
+/** Suppress OpenTelemetry tracing of database writes without adding span IDs.
+ * Requires `@opentelemetry/core` and an active context manager. Other outputs are unaffected.
+ */
+export class SuppressTracingSink extends Wrapper {
+  /**
+   * Wrap a database sink. Compose with SpanContextSink to also copy the active IDs.
+   *
+   * @example
+   * ```ts
+   * import * as mtel from "@monotelemetry/node";
+   * import { SuppressTracingSink } from "@monotelemetry/node/opentelemetry";
+   * import { PostgresSink } from "@monotelemetry/node/postgres";
+   * import type { Pool } from "pg";
+   * async function record(pool: Pool) {
+   *   const output = new SuppressTracingSink(new PostgresSink(pool));
+   *   const app = mtel.createEmitter({ source: { service: "uploads" }, sink: output });
+   *   app.event("file.uploaded");
+   *   await app.shutdown();
+   * }
+   * ```
+   */
+  constructor(sink: Sink) {
+    super(sink);
+  }
+
+  /** @internal */
+  override [prepare](name: string) {
+    const target = super[prepare](name);
+    if (!target) return;
+    return { emit: (record: Event) => delivery.run(withoutTracing, () => target.emit(record)) };
   }
 }
 
@@ -170,7 +203,8 @@ export class OpenTelemetrySink implements Sink {
   constructor(private readonly provider: LoggerProvider) {}
 
   /**
-   * Build resources from source fields and delegate delivery to the supplied processor.
+   * Build resources from source fields using `@opentelemetry/resources` and `@opentelemetry/sdk-logs`.
+   * Both flush and shutdown call processor.forceFlush(). The caller shuts down the processor.
    *
    * @example
    * ```ts

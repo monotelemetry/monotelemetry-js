@@ -3,6 +3,7 @@
  * @packageDocumentation
  */
 
+import type { Sink } from "./index.js";
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import type { ClickHouseClient } from "@clickhouse/client";
@@ -10,18 +11,20 @@ import {
   BatchSink,
   tableName,
   setupTable,
-  type TableOptions,
+  type CreateOptions,
   schemaSQL,
   type DatabaseSinkOptions,
 } from "./batch.js";
 
 /** Batch event records for a ClickHouse table. */
-export class ClickHouseSink extends BatchSink {
+export class ClickHouseSink extends BatchSink implements Sink {
   readonly #target: string;
   readonly #params;
 
   /**
-   * Optionally create a missing table. Setup failures reject the promise.
+   * Set autoCreateTable to create a missing table before the sink is returned.
+   * Existing tables keep their definitions. By default, the first write can fail
+   * if the table is missing. Setup errors reject the promise.
    *
    * @example
    * ```ts
@@ -33,11 +36,9 @@ export class ClickHouseSink extends BatchSink {
    * }
    * ```
    */
-  static async create(
-    client: ClickHouseClient,
-    { autoCreateTable = false, ...options }: DatabaseSinkOptions & TableOptions = {},
-  ): Promise<ClickHouseSink> {
-    const sink = new ClickHouseSink(client, options);
+  static async create(client: ClickHouseClient, options: CreateOptions = {}): Promise<ClickHouseSink> {
+    const { autoCreateTable = false, ...settings } = options;
+    const sink = new ClickHouseSink(client, settings);
     await setupTable(autoCreateTable, async () => {
       const ddl = await schemaSQL("clickhouse", sink.#target);
       await client.command({

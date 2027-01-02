@@ -1,11 +1,12 @@
 import { readFile } from "node:fs/promises";
+import { encode } from "./sinks.js";
 import { warn } from "./diagnostics.js";
 import { deliver, delivery, type Delivery, immediateEncoders } from "./runtime.js";
 import type { Event, Sink } from "./index.js";
 
 /** @inline */
 export interface QueueOptions {
-  /** Positive integer limit on queued events. Defaults to 8,192. */
+  /** Positive integer limit on events waiting or being written. Defaults to 8,192. */
   maxQueueSize?: number;
   /** Positive integer limit on buffered bytes. Defaults to 16 MiB. */
   maxBufferedBytes?: number;
@@ -115,13 +116,16 @@ export class BatchSink implements Sink {
     }
     let row, bytes;
     try {
-      row = JSON.stringify({
-        time: record.time,
-        name: record.name,
-        body: record.body,
-        source: record.source,
-        context: record.context,
-      });
+      row = encode(
+        {
+          time: record.time,
+          name: record.name,
+          body: record.body,
+          source: record.source,
+          context: record.context,
+        },
+        this.constructor.name,
+      );
       bytes = Buffer.byteLength(row) + 1;
       if (bytes > this.#limits.maxBufferedBytes) {
         warn(`${this.constructor.name} dropped an oversized event (byte limit)`);

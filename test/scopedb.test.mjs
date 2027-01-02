@@ -174,6 +174,36 @@ test("ScopeDB reports missing tables without exposing credentials or modifying t
   ]);
 });
 
+test("ScopeDB counts the row being sent until the request completes", async (t) => {
+  const stderr = captureDiagnostics(t);
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const writes = [];
+  const client = new Client("http://localhost", {
+    async fetch(_url, init) {
+      const rows = gunzipSync(init.body).toString().trim().split("\n").map(JSON.parse);
+      writes.push(...rows);
+      started.resolve();
+      await resume.promise;
+      return Response.json({ num_rows_inserted: rows.length });
+    },
+  });
+  const sink = new ScopeDBSink(client, { maxQueueSize: 1 });
+  const app = mtel.createEmitter({ source: {}, sink });
+  app.event("first");
+  await started.promise;
+  app.event("overflow");
+  resume.resolve();
+  await app.flush();
+  app.event("after");
+  await app.shutdown();
+  assert.deepEqual(
+    writes.map((r) => r.name),
+    ["first", "after"],
+  );
+  assert.match(stderr(), /row limit/);
+});
+
 test("shared ScopeDB writes isolate tracing without doubling queue capacity", async (t) => {
   const stderr = captureDiagnostics(t);
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
@@ -199,7 +229,6 @@ test("shared ScopeDB writes isolate tracing without doubling queue capacity", as
   await app.shutdown();
   await other.shutdown();
   assert.match(stderr(), /byte limit/);
-  assert.match(stderr(), /row limit/);
   assert.deepEqual(writes.sort(), [
     ["attached", true],
     ["detached", false],

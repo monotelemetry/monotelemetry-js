@@ -102,3 +102,28 @@ test("a failed write stays isolated through delayed stream destruction", async (
   assert.match(diagnostics(), /JSONSink batch write failed \(no space left on device\)/);
   assert.doesNotMatch(diagnostics(), /private/);
 });
+
+test("direct and wrapped JSON sinks keep valid fields when a sibling cannot be encoded", async () => {
+  for (const wrapped of [false, true]) {
+    let output = "";
+    const json = new mtel.JSONSink(
+      new Writable({
+        write(chunk, _, done) {
+          output += chunk;
+          done();
+        },
+      }),
+    );
+    const sink = wrapped ? new mtel.MultiSink(json, { emit() {} }) : json;
+    const cycle = {};
+    cycle.self = cycle;
+    const app = mtel.createEmitter({ source: { service: "files", bad: cycle }, sink });
+    const token = { toJSON: (key) => (key === "token" ? "masked" : "private") };
+    app.event("saved", { ok: true, details: { bad: cycle }, token });
+    await app.shutdown();
+    const row = JSON.parse(output);
+    assert.deepEqual(row.body, { ok: true, details: null, token: "masked" });
+    assert.equal(row.source.bad, null);
+    assert.equal(row.source.service, "files");
+  }
+});

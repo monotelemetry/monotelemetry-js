@@ -1,6 +1,5 @@
 import { basename, extname } from "node:path";
 import { types } from "node:util";
-import type { Flush } from "./adapters.js";
 import { context, type Fields, type Scope, scope } from "./context.js";
 import { warn } from "./diagnostics.js";
 import { caughtValue } from "./errors.js";
@@ -13,7 +12,7 @@ import {
   reporting,
   runtime,
 } from "./runtime.js";
-import { attach, checkSink, finish, select, snapshot } from "./sinks.js";
+import { attach, checkSink, finish, select, snapshot, snapshotSource } from "./sinks.js";
 
 /** Configure an emitter with explicit source fields and a destination. */
 export interface Options<T extends object = Source> {
@@ -57,9 +56,8 @@ function eventBody(body: EventBody): Body {
 function emitter<T extends object>(options: Options<T>): Output {
   const { sink } = options;
   checkSink(sink);
-  const source = Object.freeze(JSON.parse(JSON.stringify(options.source ?? {}))) as Source;
+  const source = Object.freeze(snapshotSource((options.source ?? {}) as Source));
   const outputs = attach(sink);
-  const processors = new Set<Set<Flush>>();
   const pendingWrites = new Set<Promise<void>>();
   let closing: Promise<void> | undefined;
 
@@ -85,8 +83,6 @@ function emitter<T extends object>(options: Options<T>): Output {
   }
 
   async function drain(action: "flush" | "shutdown") {
-    for (const pending of processors) pending.delete(flush);
-    processors.clear();
     if (pendingWrites.size) await Promise.all(pendingWrites);
     await reporting.run(true, () => finish(outputs, action));
   }
@@ -129,11 +125,6 @@ function emitter<T extends object>(options: Options<T>): Output {
       }
     },
     flush,
-    track(pending: Set<Flush>) {
-      if (closing) return;
-      pending.add(flush);
-      processors.add(pending);
-    },
     shutdown() {
       return (closing ??= drain("shutdown"));
     },

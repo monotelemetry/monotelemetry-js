@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Flush } from "./adapters.js";
 import type { Fields } from "./context.js";
 import type { Event, EventBody, Sink, Source } from "./index.js";
 
@@ -18,7 +17,6 @@ export interface Emitter {
   source: Source;
   emit(caller: Emit, name: string, body?: EventBody): void;
   capture(record: Event): void;
-  track(pending: Set<Flush>): void;
   flush(): Promise<void>;
   shutdown(): Promise<void>;
 }

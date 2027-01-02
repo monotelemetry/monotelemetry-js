@@ -15,11 +15,16 @@ import {
   type DatabaseSinkOptions,
 } from "./batch.js";
 import { warn } from "./diagnostics.js";
-import { deliver, delivery } from "./runtime.js";
+import { encode } from "./sinks.js";
+import { deliver, delivery, immediateEncoders } from "./runtime.js";
 import type { Event, Sink } from "./index.js";
 
 /** Batch event records for a ScopeDB table. */
 export class ScopeDBSink implements Sink {
+  static {
+    immediateEncoders.add(this.prototype.emit);
+  }
+
   readonly #name: string;
   readonly #table: Table;
   readonly #builder: AppendStreamBuilder<"continue">;
@@ -106,7 +111,7 @@ export class ScopeDBSink implements Sink {
     this.#table = client.table(this.#name, { database, schema });
     this.#builder = this.#table
       .appendStream({ failurePolicy: "continue" })
-      .maxBatchRows(batchSize)
+      .maxBatchRows(Math.min(batchSize, this.#limits.maxQueueSize))
       .flushIntervalMs(intervalMs)
       .channelCapacity(this.#limits.maxQueueSize)
       .maxBufferedBytes(this.#limits.maxBufferedBytes)
@@ -141,22 +146,25 @@ export class ScopeDBSink implements Sink {
     try {
       const run = delivery.getStore();
       const guarded = !!run;
-      const row = {
-        time: record.time,
-        name: record.name,
-        body: record.body,
-        source: record.source,
-        context: record.context,
-      };
       let stream = this.#streams.get(guarded);
+      const pending = stream?.stats();
       const other = this.#streams.get(!guarded)?.stats();
+      if ((other?.pendingRows ?? 0) + (pending?.pendingRows ?? 0) >= this.#limits.maxQueueSize) {
+        warn("ScopeDB dropped an event because its queue is full (row limit)");
+        return;
+      }
+      const row = encode(
+        {
+          time: record.time,
+          name: record.name,
+          body: record.body,
+          source: record.source,
+          context: record.context,
+        },
+        "ScopeDB",
+      );
       if (other?.pendingRows) {
-        const pending = stream?.stats();
-        if (other.pendingRows + (pending?.pendingRows ?? 0) >= this.#limits.maxQueueSize) {
-          warn("ScopeDB dropped an event because its queue is full (row limit)");
-          return;
-        }
-        const bytes = Buffer.byteLength(JSON.stringify(row)) + 1;
+        const bytes = Buffer.byteLength(row) + 1;
         if (other.pendingBytes + (pending?.pendingBytes ?? 0) + bytes > this.#limits.maxBufferedBytes) {
           warn("ScopeDB dropped an event because its queue is full (byte limit)");
           return;
@@ -166,7 +174,7 @@ export class ScopeDBSink implements Sink {
         stream = deliver(() => this.#builder.build(), run);
         this.#streams.set(guarded, stream);
       }
-      if (!stream.trySend(row)) warn("ScopeDB dropped an event before sending it");
+      if (!stream.trySend(JSON.parse(row))) warn("ScopeDB dropped an event before sending it");
     } catch (error) {
       warn("ScopeDB failed to enqueue an event", error);
     }

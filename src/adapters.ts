@@ -73,8 +73,6 @@ function captureError(body: Record<string, Value>, info?: Record<PropertyKey, un
   body.error = fields;
 }
 
-export type Flush = () => Promise<void>;
-
 type WriteCallback = (error?: Error | null) => void;
 type Entry = { emitter: Emitter; record: Event; resume: ReturnType<typeof AsyncLocalStorage.snapshot> };
 

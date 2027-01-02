@@ -1,5 +1,4 @@
 import type { SpanContext } from "@opentelemetry/api";
-import type { Flush } from "./adapters.js";
 import { context } from "./context.js";
 import type { Emitter } from "./emitter.js";
 import type { Body, Event } from "./index.js";
@@ -128,7 +127,7 @@ export interface SpanProcessor {
    */
   onEnd(span: RecordedSpan): void;
   /**
-   * Drain pending writes for captured spans.
+   * Capture is synchronous. Flush pending writes on the emitter separately.
    *
    * @example
    * ```ts
@@ -142,7 +141,7 @@ export interface SpanProcessor {
    */
   forceFlush(): Promise<void>;
   /**
-   * Flush the processor when the provider stops. Close application emitters separately.
+   * Stop capturing spans. Close application emitters separately.
    *
    * @example
    * ```ts
@@ -176,27 +175,12 @@ export interface SpanProcessor {
 export function spanProcessor(app?: Emitter): SpanProcessor {
   const bound = app?.run(current);
   let closed = false;
-  const pending = new Set<Flush>();
-  let flushing: Promise<void> | undefined;
-
-  function flush(): Promise<void> {
-    if (flushing) return pending.size ? flushing.then(flush, flush) : flushing;
-    if (!pending.size) (bound ?? current())?.track(pending);
-    const batch = [...pending];
-    pending.clear();
-    flushing = Promise.all(batch.map((write) => write())).then(() => {
-      flushing = undefined;
-    });
-    return flushing;
-  }
-
   return {
     onStart() {},
     onEnd(span: RecordedSpan) {
       if (closed || suppressed()) return;
       const emitter = bound ?? current();
       if (!emitter) return;
-      emitter.track(pending);
       const capture = (event: Event) => delivery.run(withoutTracing, () => emitter.capture(event));
       const scope = span.instrumentationScope;
       const identity = traceContext(span.spanContext());
@@ -260,10 +244,12 @@ export function spanProcessor(app?: Emitter): SpanProcessor {
         });
       }
     },
-    forceFlush: flush,
+    forceFlush() {
+      return Promise.resolve();
+    },
     shutdown() {
       closed = true;
-      return flush();
+      return Promise.resolve();
     },
   };
 }
